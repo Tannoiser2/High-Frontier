@@ -116,8 +116,39 @@ static func prontezza(carte: Array, ps := false) -> float:
 	v += 2.5 if raf else min(parz["refinery"], 2.0)
 	return v
 
-static func kit_completo(r: Regole, i: int) -> bool:
-	return prontezza(kit(r, i), r.powersat(i)) >= 8.5
+## piano di missione: la configurazione minima (configurazione()) e se funziona davvero:
+## robonauta e raffineria operativi nella pila e almeno una spinta netta ≥ 1 (propulsore o equipaggio)
+static func piano(r: Regole, i: int, carte: Array) -> Dictionary:
+	var conf := configurazione(r, i, carte)
+	var ps := r.powersat(i)
+	var rob := false
+	var raf := false
+	for j in conf.size():
+		var c: Dictionary = conf[j]
+		if c.get("crew", false):
+			continue
+		var m := Dati.mazzo_di(c["c"])
+		if m == "robonaut" and Navigazione.operativa(conf, j, 2, ps):
+			rob = true
+		elif m == "refinery" and Navigazione.operativa(conf, j, 2, ps, 0, true):
+			raf = true
+	var pila: Array = conf.duplicate()
+	for c in carte:
+		if c.get("crew", false) and not c in pila:
+			pila.append(c)
+	var secca := 0
+	for c in pila:
+		secca += Dati.massa(c)
+	secca = max(1, secca)
+	var spinta := false
+	for o in Navigazione.opzioni_spinta(r.s, i, pila, Dati.leo, Dati.aggiungi_massa(float(secca), 8), secca):
+		if int(o["netta"]) >= 1:
+			spinta = true
+	return {"carte": conf, "completo": rob and raf and spinta}
+
+static func kit_completo(r: Regole, i: int, solo_orbita := false) -> bool:
+	var carte := kit(r, i) if not solo_orbita else _carte_disponibili(r, i)
+	return bool(piano(r, i, carte)["completo"])
 
 ## guadagno di prontezza comprando la prima carta di un mazzo (con i supporti in omaggio)
 static func guadagno_mazzo(r: Regole, i: int, m: String) -> float:
@@ -148,6 +179,17 @@ static func guadagno_mazzo(r: Regole, i: int, m: String) -> float:
 
 ## carte della mano che non servono al kit (si possono vendere)
 static func inutili(r: Regole, i: int) -> Array:
+	var pk := piano(r, i, kit(r, i))
+	if pk["completo"]:
+		var dentro := {}
+		for c in pk["carte"]:
+			if int(c.get("u", 0)) == -1:
+				dentro[c["c"]] = true
+		var fuori := []
+		for id in r.g(i)["mano"]:
+			if not dentro.has(id):
+				fuori.append(id)
+		return fuori
 	var base := kit(r, i)
 	var ps := r.powersat(i)
 	var p0 := prontezza(base, ps)
@@ -192,6 +234,21 @@ static func scegli_azione(r: Regole, i: int) -> Dictionary:
 		a = _operazione_sul_posto(r, i)
 		if not a.is_empty():
 			return a
+	# 3b) razzo sul bersaglio ma nessuna operazione possibile (ISRU insufficiente, robonauta guasto...): altro bersaglio
+	var rz = r.pila(i, "razzo")
+	if rz != null and bers >= 0 and int(rz["pos"]) == bers and not t["op"]:
+		var st := r.sito_info(bers)
+		var utile := false
+		if int(st["claim"]) < 0 and not st["bust"]:
+			for pf in r.piattaforme(i, "razzo"):
+				if bers in r.siti_prospettabili(i, "razzo", pf):
+					utile = true
+		elif int(st["claim"]) == i and not st["fab"]:
+			utile = r.applica_prova({"t": "op_industria", "pila": "razzo"})
+		if not utile:
+			mem["esclusi"] = mem.get("esclusi", []) + [bers]
+			mem["bersaglio"] = scegli_bersaglio(r, i)
+			bers = int(mem["bersaglio"])
 	# 4) assemblaggio del razzo in LEO
 	if not t["mosso"]:
 		a = _assembla(r, i, bers)
@@ -206,10 +263,10 @@ static func scegli_azione(r: Regole, i: int) -> Dictionary:
 		var raz = r.pila(i, "razzo")
 		if raz != null and int(raz["pos"]) != Dati.leo and not Dati.nodi[int(raz["pos"])].has("sito"):
 			mem["fermo"] = int(mem.get("fermo", 0)) + 1
-			if int(mem["fermo"]) >= 3:
+			if int(mem["fermo"]) >= 4:
 				mem["fermo"] = 0
+				mem["esclusi"] = mem.get("esclusi", []) + [bers]
 				mem["bersaglio"] = -1
-				return {"t": "in_avamposto"}
 		else:
 			mem["fermo"] = 0
 	# 6) operazioni dopo il movimento
@@ -269,9 +326,46 @@ static func migliore_isru(r: Regole, i: int, includi_mano := true) -> int:
 				best = min(best, int(w["isru"][1]) + 0)
 	return best
 
+
+## spinta netta massima e consumo di crociera del razzo (o del razzo che si costruirebbe con il kit, equipaggio compreso)
+static func profilo_spinta(r: Regole, i: int) -> Dictionary:
+	var pila := []
+	var pos := Dati.leo
+	var raz = r.pila(i, "razzo")
+	var bag := 0.0
+	if raz != null and int(raz["pos"]) != Dati.leo:
+		pila = raz["carte"]
+		pos = int(raz["pos"])
+		bag = float(raz["bagnata"])
+	else:
+		pila = configurazione(r, i, _carte_disponibili(r, i) if kit_completo(r, i, true) else kit(r, i)).duplicate()
+		for c in r.pila(i, "leo")["carte"]:
+			if c.get("crew", false):
+				pila.append(c)
+		if raz != null:
+			for c in raz["carte"]:
+				if c.get("crew", false):
+					pila.append(c)
+	var secca := 0
+	for c in pila:
+		secca += Dati.massa(c)
+	secca = max(1, secca)
+	if bag <= 0.0:
+		bag = Dati.aggiungi_massa(float(secca), 8)
+	var opz := Navigazione.opzioni_spinta(r.s, i, pila, pos, bag, secca)
+	var mx := 0
+	var cr := 99.0
+	for o in opz:
+		mx = max(mx, int(o["netta"]))
+		if int(o["netta"]) >= 1:
+			cr = min(cr, float(o["consumo"]))
+	return {"max": mx, "crociera": cr}
+
 static func scegli_bersaglio(r: Regole, i: int) -> int:
 	# ISRU dei robonauti che funzionano davvero (con i supporti posseduti)
 	var isru := 9
+	var ha_buggy := false
+	var ha_raygun := false
 	var k := kit(r, i)
 	for j in k.size():
 		var c: Dictionary = k[j]
@@ -280,6 +374,11 @@ static func scegli_bersaglio(r: Regole, i: int) -> int:
 				isru = min(isru, int(x[1]))
 		elif Dati.mazzo_di(c["c"]) == "robonaut" and Navigazione.operativa(k, j, 2, r.powersat(i)):
 			isru = min(isru, int(Dati.lato(c)["isru"][1]))
+			var tp := str(Dati.lato(c)["isru"][0])
+			if "buggy" in tp:
+				ha_buggy = true
+			if "raygun" in tp:
+				ha_raygun = true
 	var best := -1
 	var bv := -999.0
 	var pos := Dati.leo
@@ -287,6 +386,9 @@ static func scegli_bersaglio(r: Regole, i: int) -> int:
 	if razzo != null:
 		pos = int(razzo["pos"])
 	var dist := distanze(pos)
+	var prof := profilo_spinta(r, i)
+	if int(prof["max"]) < 1:
+		return -1
 	var esclusi: Array = r.g(i).get("ia_mem", {}).get("esclusi", [])
 	for n in Dati.siti:
 		if not _bersaglio_valido(r, i, n) or n in esclusi:
@@ -303,6 +405,12 @@ static func scegli_bersaglio(r: Regole, i: int) -> int:
 		var turni: float = float(dist[n][1]) if dist.has(n) else 99.0
 		if b > 9.0 or turni > 8:
 			continue
+		# atterraggio: serve spinta maggiore della dimensione (o un'aerofrenata sui siti con atmosfera)
+		if int(si["sz"]) >= int(prof["max"]) and not si.get("atm", false):
+			continue
+		# carburante: siti lontani con un propulsore assetato sono missioni impossibili
+		if float(prof["crociera"]) < 50.0 and b * float(prof["crociera"]) > 26.0:
+			continue
 		var v := 2.0
 		var nf := r.num_fabbriche(si["sp"])
 		v += [6.0, 4.0, 2.0, 1.5][min(nf, 3)]
@@ -318,6 +426,20 @@ static func scegli_bersaglio(r: Regole, i: int) -> int:
 			v += 0.8
 		if int(r.sito_info(n)["claim"]) == i:
 			v += 3.0   # già mio: va industrializzato
+		# probabilità di successo della prospezione (dado ≤ dimensione; 6+ automatico; buggy = un nuovo tiro)
+		var pr: float = 1.0 if int(si["sz"]) >= 6 else float(si["sz"]) / 6.0
+		if ha_buggy:
+			pr = 1.0 - (1.0 - pr) * (1.0 - pr)
+		if ha_raygun and not si.get("atm", false):
+			var vicini := 0
+			for m in Navigazione.adiacenti_raygun(n):
+				if Dati.nodi[int(m)].has("sito") and _bersaglio_valido(r, i, int(m)) and r.idratazione(i, int(m)) >= isru:
+					vicini += 1
+			pr = 1.0 - (1.0 - pr) * pow(0.6, vicini)
+		v *= pr
+		# idratazione oltre la ISRU: rifornimento sul posto
+		if idr > isru:
+			v += 0.6 * (idr - isru)
 		var score := v / (1.0 + b * 0.9 + turni * 0.5)
 		if score > bv:
 			bv = score
@@ -504,98 +626,74 @@ static func configurazione(r: Regole, i: int, carte: Array) -> Array:
 			for o in opz:
 				if Dati.mazzo_di(pila[int(o["carta"])]["c"]) != "thruster":
 					continue
+				if int(o["netta"]) < 1:
+					continue
 				var v: float = float(o["netta"]) * 1.0 - float(o["consumo"]) * 1.2 - secca * 0.15
 				if int(o["netta"]) < 2:
 					v -= 10.0
+				if Dati.lato(pila[int(o["carta"])]).get("vela", false):
+					v -= 6.0
 				if v > mv:
 					mv = v
 					migliore = pila
 	if migliore.is_empty():
+		# nessun propulsore: vola l'equipaggio
 		var out := []
 		for k in base:
 			out.append(carte[k])
+		for c in carte:
+			if c.get("crew", false) and not c in out:
+				out.append(c)
 		return out
 	return migliore
 
 ## costruisce il razzo in LEO con le carte migliori per il bersaglio
 static func _assembla(r: Regole, i: int, bers: int) -> Dictionary:
-	if bers < 0:
+	if bers < 0 or not kit_completo(r, i, true):
 		return {}
 	var leo: Dictionary = r.pila(i, "leo")
 	var razzo = r.pila(i, "razzo")
 	if razzo != null and int(razzo["pos"]) != Dati.leo:
 		return {}
-	# cosa serve: robonauta con ISRU adatta, raffineria, propulsore
 	var si: Dictionary = Dati.nodi[bers]["sito"]
-	var idr := r.idratazione(i, bers)
 	var tutte: Array = leo["carte"].duplicate()
 	if razzo != null:
 		tutte.append_array(razzo["carte"])
-	var rob = null
-	var raf = null
-	var isru_crew := 9
-	for c in tutte:
-		var d := Dati.lato(c)
-		var m := Dati.mazzo_di(c["c"])
-		if c.get("crew", false):
-			for x in d["isru"]:
-				isru_crew = min(isru_crew, int(x[1]))
-		if m == "robonaut" and d.get("isru") != null:
-			if rob == null or int(d["isru"][1]) < int(Dati.lato(rob)["isru"][1]):
-				rob = c
-		if m == "refinery" and raf == null:
-			raf = c
-	if rob == null or raf == null:
-		return {}
-	if int(Dati.lato(rob)["isru"][1]) > idr and isru_crew > idr:
-		return {}
-	# carte da mettere nel razzo: la configurazione più leggera che funziona
+	# la configurazione più leggera che funziona; l'equipaggio se serve (atterraggio, Gloria) o se non c'è propulsore
 	var vogliamo := configurazione(r, i, tutte)
-	if vogliamo.is_empty():
-		vogliamo = [rob, raf]
-	# serve l'equipaggio? se nessun propulsore potrà atterrare
-	var serve_crew: bool = int(si["sz"]) >= 3 or idr >= 4 or r.s["glorie"][int(Dati.nodi[bers]["z"])]["stato"] == "mappa"
+	var serve_crew: bool = int(si["sz"]) >= 3 or r.s["glorie"][int(Dati.nodi[bers]["z"])]["stato"] == "mappa"
 	for c in tutte:
-		if c.get("crew", false) and serve_crew:
+		if c.get("crew", false) and serve_crew and not c in vogliamo:
 			vogliamo.append(c)
 	var da_spostare := []
 	for c in vogliamo:
-		if razzo == null or not c in razzo["carte"]:
-			if c in leo["carte"]:
-				da_spostare.append(int(c["u"]))
+		if c in leo["carte"]:
+			da_spostare.append(int(c["u"]))
 	if not da_spostare.is_empty():
 		return {"t": "trasferisci", "da": "leo", "a": "razzo", "carte": da_spostare, "ft": 0}
 	if razzo == null:
 		return {}
-	# carte superflue nel razzo: tornano in LEO (solo prima di fare il pieno)
-	if r.carburante(i) == 0:
-		var via := []
-		for c in razzo["carte"]:
-			if not c in vogliamo:
-				via.append(int(c["u"]))
-		if not via.is_empty() and via.size() < razzo["carte"].size():
-			return {"t": "trasferisci", "da": "razzo", "a": "leo", "carte": via, "ft": 0}
-	# carburante: accensioni stimate * consumo di crociera + atterraggio con l'equipaggio se serve + margine
+	var via := []
+	for c in razzo["carte"]:
+		if not c in vogliamo and Dati.mazzo_di(c["c"]) != "radiator" and not c.get("crew", false):
+			via.append(int(c["u"]))
+	if not via.is_empty() and via.size() < razzo["carte"].size():
+		return {"t": "trasferisci", "da": "razzo", "a": "leo", "carte": via, "ft": 0}
+	# carburante
+	var mem: Dictionary = r.g(i)["ia_mem"]
 	var serve := carburante_necessario(r, i, bers)
 	if serve < 0:
-		r.g(i)["ia_mem"]["esclusi"] = r.g(i)["ia_mem"].get("esclusi", []) + [bers]
-		r.g(i)["ia_mem"]["bersaglio"] = -1
+		mem["esclusi"] = mem.get("esclusi", []) + [bers]
+		mem["bersaglio"] = -1
 		return {}
-	var ha := r.carburante(i)
-	if ha < serve:
+	if r.carburante(i) < serve:
 		var q := serbatoi_per(r, i, serve)
-		var aqua := int(r.g(i)["aqua"])
 		if q < 0:
-			r.g(i)["ia_mem"]["esclusi"] = r.g(i)["ia_mem"].get("esclusi", []) + [bers]
-			r.g(i)["ia_mem"]["bersaglio"] = -1
+			mem["esclusi"] = mem.get("esclusi", []) + [bers]
+			mem["bersaglio"] = -1
 			return {}
-		if q == 0 or float(razzo["bagnata"]) >= 32.0:
-			return {}
-		if aqua >= q:
+		if q > 0 and float(razzo["bagnata"]) < 32.0 and int(r.g(i)["aqua"]) >= q:
 			return {"t": "trasferisci", "da": "leo", "a": "razzo", "carte": [], "ft": q, "carburante": true}
-		r.g(i)["ia_mem"]["aspetta"] = true
-	else:
-		r.g(i)["ia_mem"]["aspetta"] = false
 	return {}
 
 ## passi di carburante necessari per raggiungere il bersaglio dalla posizione del razzo (-1 se impossibile)
@@ -649,65 +747,78 @@ static func _movimento(r: Regole, i: int, bers: int) -> Dictionary:
 	var pos: int = int(razzo["pos"])
 	if pos == bers:
 		return {}
-	var da_leo := pos == Dati.leo
-	if da_leo:
-		var serve := carburante_necessario(r, i, bers)
-		if serve < 0 or r.carburante(i) < serve:
-			return {}
 	var opz := r.opzioni_razzo(i)
 	if opz.is_empty():
 		return {}
-	var verso := Navigazione.distanze_verso(bers)
-	var best := {}
-	var bv := INF
-	var cur_dist: float = verso.get(pos, 99.0)
-	# solo le opzioni più promettenti: minimo consumo e massima spinta
-	var scelte := {}
-	var ic := -1
-	var im := -1
-	for oi in opz.size():
-		var o: Dictionary = opz[oi]
-		if int(o["netta"]) >= 1 and (ic < 0 or float(o["consumo"]) < float(opz[ic]["consumo"])):
-			ic = oi
-		if im < 0 or int(o["netta"]) > int(opz[im]["netta"]):
-			im = oi
-	if ic >= 0:
-		scelte[ic] = true
-	if im >= 0:
-		scelte[im] = true
+	var carb := r.carburante(i)
+	var aqua := int(r.g(i)["aqua"])
 	var costo_finao := 3 if r.privilegio(i) == "finao3" else 4
 	var ha_vela := false
 	for c in razzo["carte"]:
 		if Dati.lato(c).get("vela", false):
 			ha_vela = true
-	# dalla LEO si parte solo se il bersaglio si raggiunge in questo turno o con un buon margine di carburante
-	if da_leo:
-		var diretto := false
-		for oi in opz.size():
-			var dd := r.destinazioni(i, oi)
-			if dd.has(bers) and int(dd[bers]["pericoli"]) * costo_finao <= int(r.g(i)["aqua"]):
-				return {"t": "muovi", "opz": oi, "dest": bers, "finao": int(dd[bers]["pericoli"]) > 0}
-		if r.carburante(i) < int(ceil(carburante_necessario(r, i, bers) * 1.1)):
+	var crociera := 99.0
+	for o in opz:
+		if int(o["netta"]) >= 1:
+			crociera = min(crociera, float(o["consumo"]))
+	if crociera > 50.0:
+		return {}
+	if pos == Dati.leo and not bool(piano(r, i, razzo["carte"])["completo"]):
+		return {}
+	# 1) il bersaglio si raggiunge in questo turno con qualche propulsore (anche l'equipaggio per atterrare):
+	#    si sceglie quello che consuma meno (guida ufficiale: crociera efficiente, atterraggio con l'equipaggio)
+	var best := {}
+	var bv := INF
+	var dest_cache := {}
+	for oi in opz.size():
+		var dd := r.destinazioni(i, oi)
+		dest_cache[oi] = dd
+		if not dd.has(bers):
+			continue
+		var info: Dictionary = dd[bers]
+		var per := int(info["pericoli"])
+		var paga := aqua >= costo_finao * per
+		if ha_vela and "aerofren" in str(info["via"]):
+			continue
+		var v: float = float(info["carb"]) + per * (2.0 if paga else 30.0)
+		if v < bv:
+			bv = v
+			best = {"t": "muovi", "opz": oi, "dest": bers, "finao": per > 0 and paga}
+	if not best.is_empty() and bv < 30.0:
+		return best
+	# 2) niente voli lunghi in stagione rossa (fasce di radiazione +2, brillamenti) né partenze senza carburante
+	if r.stagione() == "rosso" and pos == Dati.leo:
+		return {}
+	if pos == Dati.leo:
+		var serve := carburante_necessario(r, i, bers)
+		if serve < 0 or carb < serve:
 			return {}
-	for oi in scelte:
+		# si parte solo con robonauta e raffineria funzionanti a bordo
+		if not bool(piano(r, i, razzo["carte"])["completo"]):
+			return {}
+	# 3) avvicinamento: tappa che lascia carburante sufficiente per il resto del viaggio con il propulsore di crociera
+	var verso := Navigazione.distanze_verso(bers)
+	var cur: float = verso.get(pos, 99.0)
+	best = {}
+	bv = INF
+	for oi in opz.size():
 		var o: Dictionary = opz[oi]
-		var dests := r.destinazioni(i, oi)
+		if float(o["consumo"]) > crociera * 1.6 and int(o["netta"]) < 3:
+			continue
+		var dests: Dictionary = dest_cache[oi]
 		for n in dests:
 			var info: Dictionary = dests[n]
 			var resto: float = verso.get(int(n), 99.0)
-			if int(n) == bers:
-				resto = -5.0
-			if resto >= cur_dist and int(n) != bers:
+			if resto >= cur:
 				continue
 			var per := int(info["pericoli"])
-			var paga := int(r.g(i)["aqua"]) >= costo_finao * per
+			var paga := aqua >= costo_finao * per
 			if ha_vela and "aerofren" in str(info["via"]):
 				continue
-			var costo: float = resto * 3.0 + float(info["carb"]) * 0.35 + float(per) * (1.5 if paga else 12.0)
-			# non restare senza carburante lontano da tutto
-			var carb_resto := r.carburante(i) - int(info["carb"])
-			if carb_resto < 0:
+			var rimane: int = carb - int(info["carb"])
+			if float(rimane) < (resto + 0.5) * crociera:
 				continue
+			var costo: float = resto * 2.0 + float(info["carb"]) * 0.15 + float(per) * (1.5 if paga else 15.0)
 			if costo < bv:
 				bv = costo
 				best = {"t": "muovi", "opz": oi, "dest": int(n), "finao": per > 0 and paga}
@@ -759,117 +870,84 @@ static func _offerta_therm(r: Regole, i: int) -> int:
 			o += Dati.therm_forniti(c)
 	return o
 
+## operazione per fare soldi senza sprecare carte utili (guida ufficiale W2: ricerca e rivendita, reddito)
+static func _fai_soldi(r: Regole, i: int) -> Dictionary:
+	var p := r.g(i)
+	var inu := inutili(r, i)
+	if not inu.is_empty():
+		return {"t": "op_mercato", "id": inu[0]}
+	# una carta presa a 0 all'asta si rivende a 3 (se un altro la vuole, paga noi)
+	if not r.limite_accademico(i) and p["mano"].size() <= 2:
+		var mz: String = Dati.MAZZI[(int(r.s["anno"]) + i) % Dati.MAZZI.size()]
+		if not r.s["mazzi"][mz].is_empty():
+			return {"t": "op_asta", "mazzo": mz, "offerta": 0}
+	return {"t": "op_reddito"}
+
+static func _lancio_utile(r: Regole, i: int, tutto: bool) -> Dictionary:
+	var p := r.g(i)
+	var inu := inutili(r, i)
+	var lancio := []
+	var costo := 0
+	var tot := 0
+	for id in p["mano"]:
+		if id in inu:
+			continue
+		var o_l := "h" if Dati.carte[id]["mazzo"] == "radiator" else "l"
+		var ms := Dati.massa({"c": id, "l": "w", "o": o_l})
+		tot += ms
+		if costo + ms <= int(p["aqua"]):
+			lancio.append({"id": id, "o": o_l})
+			costo += ms
+	if lancio.is_empty():
+		return {}
+	# per una missione si lancia tutto insieme (un solo lancio per missione)
+	if tutto and costo < tot:
+		return {}
+	return {"t": "op_lancio", "carte": lancio}
+
 static func _operazione_economica(r: Regole, i: int, bers: int) -> Dictionary:
 	var p := r.g(i)
-	# razzo pronto ma senza carburante: si risparmia
-	if razzo_pronto(r, i) and bers >= 0:
-		var serve := carburante_necessario(r, i, bers)
-		var q := serbatoi_per(r, i, serve) if serve > 0 else 0
-		if serve > r.carburante(i) and (q < 0 or q > int(p["aqua"]) + 6):
-			# troppo carburante con questi propulsori: serve un propulsore migliore
-			if not r.limite_accademico(i) and int(p["aqua"]) >= 2 and not r.s["mazzi"]["thruster"].is_empty():
-				return {"t": "op_asta", "mazzo": "thruster", "offerta": 1}
-		elif serve > r.carburante(i):
-			var radiatori_mano := []
-			for id in p["mano"]:
-				if Dati.carte[id]["mazzo"] == "radiator" and _domanda_therm(r, i) > _offerta_therm(r, i):
-					radiatori_mano.append({"id": id, "o": "l"})
-			if not radiatori_mano.is_empty() and int(p["aqua"]) >= 2:
-				return {"t": "op_lancio", "carte": radiatori_mano}
-			var v := _carta_da_vendere(r, i)
-			var inu := inutili(r, i)
-			if not inu.is_empty():
-				v = inu[0]
-			if v != "":
-				return {"t": "op_mercato", "id": v}
-			# una carta presa a 0 all'asta si rivende a 3
-			if not r.limite_accademico(i) and p["mano"].size() <= 2:
-				var mz: String = Dati.MAZZI[(int(r.s["anno"]) + i) % Dati.MAZZI.size()]
-				if not r.s["mazzi"][mz].is_empty():
-					return {"t": "op_asta", "mazzo": mz, "offerta": 0}
-			return {"t": "op_reddito"}
-	var leo: Dictionary = r.pila(i, "leo")
-	# lancia in LEO le carte utili della mano
-	var da_lanciare := []
-	var costo := 0
-	var mazzi_leo := {}
-	for c in leo["carte"]:
-		mazzi_leo[Dati.mazzo_di(c["c"])] = true
 	var razzo = r.pila(i, "razzo")
-	if razzo != null:
-		for c in razzo["carte"]:
-			mazzi_leo[Dati.mazzo_di(c["c"])] = true
-	var ordinati: Array = p["mano"].duplicate()
-	ordinati.sort_custom(func(x, y): return valore_carta(r, i, x) > valore_carta(r, i, y))
-	for id in ordinati:
-		var c := {"c": id, "l": "w", "o": "l"}
-		var m: String = Dati.carte[id]["mazzo"]
-		if mazzi_leo.has(m) and m in ["robonaut", "refinery"]:
-			continue
-		var ms := Dati.massa(c)
-		if costo + ms <= int(p["aqua"]) - 1:
-			da_lanciare.append({"id": id, "o": "l"})
-			costo += ms
-			mazzi_leo[m] = true
-	var tipi_tot := {}
-	for c in _carte_disponibili(r, i):
-		tipi_tot[Dati.mazzo_di(c["c"])] = true
-	for id in p["mano"]:
-		tipi_tot[Dati.carte[id]["mazzo"]] = true
-	var pronto: bool = kit_completo(r, i)
-	if pronto and (razzo == null or int(razzo["pos"]) == Dati.leo):
-		# lancia tutto ciò che serve al kit (le carte inutili si vendono)
-		var inu := inutili(r, i)
-		var lancio := []
-		var costo_l := 0
-		for id in ordinati:
-			if id in inu:
-				continue
-			var o_l := "h" if Dati.carte[id]["mazzo"] == "radiator" else "l"
-			var ms := Dati.massa({"c": id, "l": "w", "o": o_l})
-			if costo_l + ms <= int(p["aqua"]) - 1:
-				lancio.append({"id": id, "o": o_l})
-				costo_l += ms
-		if not lancio.is_empty():
-			return {"t": "op_lancio", "carte": lancio}
-	# mano quasi piena e kit incompleto: in orbita le carte utili (la pila LEO non conta per il limite accademico)
-	if p["mano"].size() >= 3 and not pronto and (razzo == null or int(razzo["pos"]) == Dati.leo):
-		var inu3 := inutili(r, i)
-		var lancio2 := []
-		var costo2 := 0
-		for id in ordinati:
-			if id in inu3:
-				continue
-			var o2 := "h" if Dati.carte[id]["mazzo"] == "radiator" else "l"
-			var ms2 := Dati.massa({"c": id, "l": "w", "o": o2})
-			if costo2 + ms2 <= int(p["aqua"]) - 1:
-				lancio2.append({"id": id, "o": o2})
-				costo2 += ms2
-		if not lancio2.is_empty():
-			return {"t": "op_lancio", "carte": lancio2}
-	# mano piena (limite accademico) e kit incompleto: via la carta che serve meno
-	if r.limite_accademico(i) and not pronto:
-		var base := kit(r, i)
-		var ps := r.powersat(i)
-		var p0 := prontezza(base, ps)
-		var peggiore := ""
-		var pv := INF
-		for id in p["mano"]:
-			var senza := []
-			var tolto := false
-			for c in base:
-				if not tolto and c.get("u", 0) == -1 and c["c"] == id:
-					tolto = true
-					continue
-				senza.append(c)
-			var contributo := p0 - prontezza(senza, ps)
-			if contributo < pv:
-				pv = contributo
-				peggiore = id
-		if peggiore != "":
-			return {"t": "op_mercato", "id": peggiore}
-	# asta sul mazzo che rende il kit più pronto
-	if not r.limite_accademico(i) and int(p["aqua"]) >= 2 and not pronto:
+	var in_leo: bool = razzo == null or int(razzo["pos"]) == Dati.leo
+	# A) kit già in orbita: si mettono da parte gli Aqua per il carburante
+	if in_leo and kit_completo(r, i, true):
+		if bers >= 0 and carburante_necessario(r, i, bers) > r.carburante(i):
+			return _fai_soldi(r, i)
+		return _fai_soldi(r, i)
+	# B) kit completo contando la mano: un solo lancio con tutto il necessario
+	if in_leo and kit_completo(r, i):
+		var l := _lancio_utile(r, i, true)
+		if not l.is_empty():
+			return l
+		return _fai_soldi(r, i)
+	# C) mano piena: in orbita le carte utili, altrimenti via la meno utile
+	if r.limite_accademico(i) or p["mano"].size() >= 3:
+		if in_leo:
+			var l2 := _lancio_utile(r, i, false)
+			if not l2.is_empty() and r.limite_accademico(i):
+				return l2
+		if r.limite_accademico(i):
+			var base := kit(r, i)
+			var ps := r.powersat(i)
+			var p0 := prontezza(base, ps)
+			var peggiore := ""
+			var pv := INF
+			for id in p["mano"]:
+				var senza := []
+				var tolto := false
+				for c in base:
+					if not tolto and c.get("u", 0) == -1 and c["c"] == id:
+						tolto = true
+						continue
+					senza.append(c)
+				var contributo := p0 - prontezza(senza, ps)
+				if contributo < pv:
+					pv = contributo
+					peggiore = id
+			if peggiore != "":
+				return {"t": "op_mercato", "id": peggiore}
+	# D) asta (offerta 0: chi apre vince le parità) sul mazzo che rende il kit più pronto
+	if not r.limite_accademico(i):
 		var bm := ""
 		var bg := 0.4
 		for m in Dati.MAZZI:
@@ -878,36 +956,9 @@ static func _operazione_economica(r: Regole, i: int, bers: int) -> Dictionary:
 				bg = gm
 				bm = m
 		if bm != "":
-			return {"t": "op_asta", "mazzo": bm, "offerta": min(1, int(p["aqua"]))}
-		# niente di utile in cima ai mazzi: vendi una carta inutile, oppure prendi una carta a 0 per rivenderla a 3
-		var inu2 := inutili(r, i)
-		if not inu2.is_empty() and p["mano"].size() >= 2:
-			return {"t": "op_mercato", "id": inu2[0]}
-		if p["mano"].size() <= 2:
-			var mz: String = Dati.MAZZI[(int(r.s["anno"]) + i) % Dati.MAZZI.size()]
-			if not r.s["mazzi"][mz].is_empty():
-				return {"t": "op_asta", "mazzo": mz, "offerta": 0}
-	# asta per quello che manca
-	var manca := ""
-	var ha := {}
-	for c in _carte_disponibili(r, i):
-		ha[Dati.mazzo_di(c["c"])] = true
-	for id in p["mano"]:
-		ha[Dati.carte[id]["mazzo"]] = true
-	for m in ["robonaut", "refinery", "thruster"]:
-		if not ha.has(m):
-			manca = m
-			break
-	if manca == "":
-		manca = supporto_mancante(r, i)
-	if manca != "" and not r.limite_accademico(i) and int(p["aqua"]) >= 2 and not r.s["mazzi"][manca].is_empty():
-		return {"t": "op_asta", "mazzo": manca, "offerta": min(1, int(p["aqua"]))}
-	# vendi una carta poco utile se servono soldi
-	if int(p["aqua"]) < 3 and p["mano"].size() >= 2:
-		var peggiore := _carta_da_vendere(r, i)
-		if peggiore != "":
-			return {"t": "op_mercato", "id": peggiore}
-	return {"t": "op_reddito"}
+			return {"t": "op_asta", "mazzo": bm, "offerta": 0}
+	# E) soldi
+	return _fai_soldi(r, i)
 
 ## tipo di supporto che manca a robonauti/raffinerie/propulsori in LEO o nel razzo
 static func supporto_mancante(r: Regole, i: int) -> String:
@@ -963,8 +1014,8 @@ static func offerta(r: Regole, i: int) -> Dictionary:
 	nuovo.append({"c": id, "l": "w", "o": "l", "u": -1})
 	var g := prontezza(nuovo, ps) - prontezza(base, ps)
 	var massimo := 0
-	if g > 0.4:
-		massimo = min(int(r.g(i)["aqua"]) - 2, int(round(1.0 + g)))
+	if g >= 1.0:
+		massimo = min(int(r.g(i)["aqua"]) - 3, int(round(g)))
 	var minimo := r.minimo_asta(i)
 	if minimo <= massimo:
 		return {"t": "offerta", "valore": minimo}

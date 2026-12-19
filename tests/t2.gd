@@ -17,12 +17,14 @@ func _init() -> void:
 				if raz != null:
 					t += " | razzo@%s carb%d serve%d cards%d" % [Dati.nome_nodo(int(raz["pos"])), r.carburante(i), IA.carburante_necessario(r, i, b) if b >= 0 else -9, raz["carte"].size()]
 				print(t)
-		if anno == 30 and OS.has_environment("ISPEZIONA"):
-			var raz = r.pila(2, "razzo")
-			print("carte ", raz["carte"].map(func(c): return Dati.nome_carta(c) + "/" + str(Dati.lato(c).get("isru"))))
-			print("pf ", r.piattaforme(2, "razzo"))
-			for pf in r.piattaforme(2, "razzo"): print("siti ", r.siti_prospettabili(2, "razzo", pf))
-			print("idr ", r.idratazione(2, int(raz["pos"])), " sito ", r.sito_info(int(raz["pos"])))
+		if anno == 20 and OS.has_environment("ISPEZIONA"):
+			var gi := int(OS.get_environment("GI"))
+			var raz = r.pila(gi, "razzo")
+			print("leo ", r.pila(gi, "leo")["carte"].map(func(c): return Dati.nome_carta(c)), " mano ", r.g(gi)["mano"].map(func(x): return Testi.nome_carta(Dati.carte[x]["w"]["nome"])), " aqua ", r.g(gi)["aqua"])
+			print("opz ", r.opzioni_razzo(gi).map(func(o): return "%s n%d c%s" % [o["testo"], o["netta"], o["consumo"]]))
+			print("prof ", IA.profilo_spinta(r, gi), " bers ", r.g(gi)["ia_mem"])
+			print("carte ", raz["carte"].map(func(c): return Dati.nome_carta(c) + "/" + str(Dati.lato(c).get("isru"))), " secca ", r.secca(raz), " bag ", raz["bagnata"])
+
 			quit()
 			return
 		var chi := r.corrente()
