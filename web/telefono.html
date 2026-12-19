@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070512">
+<title>High Frontier · telefono</title>
+<link rel="icon" href="img/copertina.webp">
+<style>
+@font-face { font-family: 'Michroma'; src: url('font/Michroma-Regular.ttf'); }
+@font-face { font-family: 'Saira'; src: url('font/SairaSemiCondensed-Regular.ttf'); }
+@font-face { font-family: 'Saira'; font-weight: bold; src: url('font/SairaSemiCondensed-Bold.ttf'); }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body { background: #070512 url('img/mappa_piccola.webp') center / cover fixed; color: #eeeaff; font-family: 'Saira', sans-serif; font-size: 17px;
+  min-height: 100vh; }
+body::before { content: ''; position: fixed; inset: 0; background: rgba(7, 5, 18, .84); z-index: -1; }
+#app { max-width: 640px; margin: 0 auto; padding: 10px 12px 40px; }
+h1 { font-family: 'Michroma', sans-serif; font-size: 22px; color: #ffe7b0; margin: 6px 0 2px; letter-spacing: .04em; }
+h2 { font-family: 'Michroma', sans-serif; font-size: 14px; color: #f7941d; margin: 16px 0 6px; letter-spacing: .05em; }
+.riga { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.box { background: rgba(28, 22, 64, .92); border: 1px solid #3a2f73; border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+.tocca { border-color: #ffd36b; box-shadow: 0 0 14px rgba(255, 211, 107, .35); }
+.grigio { color: #9a94c0; font-size: 15px; }
+.oro { color: #ffd36b; }
+button { font-family: 'Saira', sans-serif; font-weight: bold; font-size: 17px; color: #eeeaff; background: #2a1f63; border: 2px solid #3f8f99;
+  border-radius: 9px; padding: 11px 12px; margin: 4px 0; width: 100%; text-align: left; cursor: pointer; }
+button:active { transform: scale(.98); }
+button.op { background: #6b1d5c; border-color: #c7a14a; }
+button.fine { background: #7a3b0c; border-color: #ffd36b; text-align: center; font-size: 19px; }
+button.piccolo { width: auto; padding: 8px 14px; text-align: center; }
+button.sel { border-color: #ffd36b; background: #4a2f13; }
+input { font-family: 'Saira', sans-serif; font-size: 20px; padding: 10px; border-radius: 8px; border: 2px solid #3f8f99; background: #120d2c; color: #fff; width: 100%; }
+.mano { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
+.mano img { height: 150px; border-radius: 6px; }
+.pila { margin: 4px 0; }
+.pila img { height: 92px; border-radius: 4px; margin-right: 3px; }
+.num { font-family: 'Michroma', sans-serif; font-size: 40px; color: #ffd36b; min-width: 90px; text-align: center; }
+.velo { position: fixed; inset: 0; background: rgba(0, 0, 0, .6); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 5; }
+.velo .box { width: 100%; max-width: 520px; }
+.zoom img { width: 100%; border-radius: 10px; }
+.gruppo { display: none; }
+.gruppo.aperto { display: block; }
+.avviso { color: #ff4d6d; }
+</style>
+</head>
+<body>
+<div id="app"><h1>HIGH FRONTIER</h1><p class="grigio">Collegamento...</p></div>
+<script type="module">
+import { creaRete, RADICE } from './js/rete.js';
+
+const q = new URLSearchParams(location.search);
+const codice = String(q.get('s') || '').toUpperCase().replace(/[^A-Z]/g, '');
+const app = document.getElementById('app');
+let rete = null, slot = -1, gioco = null, inviato = false, aperto = '', pilotaOpz = -1, finao = true, offerta = null, velo = null;
+const nome0 = localStorage.getItem('hf4_nome') || '';
+const STAGIONE = ['blu', 'blu', 'giallo', 'giallo', 'giallo', 'giallo', 'rosso', 'rosso', 'rosso', 'rosso', 'blu', 'blu'];
+const NOME_ST = { blu: 'blu', giallo: 'gialla', rosso: 'rossa' };
+
+function esc(t) { return String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function img(c) { const l = c.l || 'w'; return `img/carte/${c.c}_${l}.webp`; }
+
+async function avvia() {
+  if (!codice) { app.innerHTML = '<h1>HIGH FRONTIER</h1><p>Manca il codice della stanza: inquadra di nuovo il QR code sullo schermo del tavolo.</p>'; return; }
+  try { rete = creaRete(); await rete.init(); } catch (e) { app.innerHTML = '<h1>HIGH FRONTIER</h1><p class="avviso">Errore di rete: ' + esc(e.message || e) + '</p>'; return; }
+  const host = await rete.get(`${RADICE}/${codice}/host`);
+  if (!host) { app.innerHTML = '<h1>HIGH FRONTIER</h1><p class="avviso">Stanza ' + codice + ' non trovata.</p>'; return; }
+  // già seduto in questa stanza?
+  const posti = (await rete.get(`${RADICE}/${codice}/seats`)) || {};
+  for (const k of Object.keys(posti)) if (posti[k]?.uid === rete.uid) slot = Number(k);
+  rete.on(`${RADICE}/${codice}/game`, (v) => { if (v && v.d) { try { gioco = JSON.parse(v.d); } catch (e) { gioco = null; } inviato = false; disegna(); } });
+  disegna();
+}
+
+function postiLiberi() {
+  if (!gioco) return [];
+  if (gioco.fase === 'sala') return gioco.posti.map((p, i) => ({ i, nome: p.nome, tipo: p.tipo, preso: p.preso })).filter((p) => p.tipo === 'telefono');
+  if (gioco.fase === 'gioco') return gioco.S.giocatori.map((p, i) => ({ i: p.slot ?? i, nome: p.nome, tipo: p.tipo })).filter((p) => p.tipo === 'telefono');
+  return [];
+}
+
+async function siediti(i) {
+  const nome = (document.getElementById('nome')?.value || '').trim().slice(0, 14) || 'Giocatore';
+  localStorage.setItem('hf4_nome', nome);
+  try {
+    await rete.set(`${RADICE}/${codice}/seats/${i}`, { uid: rete.uid, name: nome, casa: false });
+    rete.set(`${RADICE}/${codice}/members/${rete.uid}`, true).catch(() => {});
+    slot = i;
+    rete.on(`${RADICE}/${codice}/seats/${i}`, (v) => { if (!v) { slot = -1; disegna(); } });
+  } catch (e) { alert('Posto già preso'); }
+  disegna();
+}
+
+function manda(a) {
+  if (inviato) return;
+  inviato = true;
+  rete.push(`${RADICE}/${codice}/acts`, { s: slot, k: 'a', v: JSON.stringify(a) }).catch((e) => console.warn(e));
+  velo = null; aperto = ''; pilotaOpz = -1; offerta = null;
+  if (navigator.vibrate) navigator.vibrate(30);
+  disegna();
+}
+
+function disegna() {
+  if (!gioco) { app.innerHTML = '<h1>HIGH FRONTIER</h1><p class="grigio">Stanza ' + codice + ': in attesa del tavolo...</p>'; return; }
+  if (slot < 0) {
+    const l = postiLiberi();
+    let h = '<h1>HIGH FRONTIER</h1><p>Stanza <b class="oro">' + codice + '</b>. Scrivi il tuo nome e scegli il posto.</p>';
+    h += '<input id="nome" maxlength="14" placeholder="Il tuo nome" value="' + esc(nome0) + '">';
+    if (!l.length) h += '<p class="grigio">Non ci sono posti «Smartphone» in questa partita.</p>';
+    for (const p of l) h += `<button data-posto="${p.i}">${p.i + 1}. ${esc(p.nome || 'posto libero')}${p.preso ? ' (occupato)' : ''}</button>`;
+    app.innerHTML = h;
+    app.querySelectorAll('[data-posto]').forEach((b) => b.onclick = () => siediti(Number(b.dataset.posto)));
+    return;
+  }
+  if (gioco.fase === 'sala') { app.innerHTML = '<h1>HIGH FRONTIER</h1><div class="box">Sei seduto al posto ' + (slot + 1) + '. Aspetta che la partita cominci: la mappa resta sullo schermo del tavolo, qui avrai la tua mano e le tue scelte.</div>'; return; }
+  const S = gioco.S;
+  const v = (gioco.viste || {})[String(slot)];
+  let gi = -1;
+  S.giocatori.forEach((g, i) => { if ((g.slot ?? i) === slot) gi = i; });
+  if (gi < 0) { app.innerHTML = '<h1>HIGH FRONTIER</h1><p>Posto non trovato nella partita.</p>'; return; }
+  const g = S.giocatori[gi];
+  const chi = S.fase === 'asta' ? S.asta.turno : S.corrente;
+  const tocca = !S.fine && chi === gi && !inviato;
+  const st = STAGIONE[S.sole];
+  let h = `<h1>HIGH FRONTIER</h1><div class="riga grigio">Anno ${S.anno} · stagione ${NOME_ST[st]}${S.anarchia ? ' (anarchia)' : ''} · dischi ${S.dischi}</div>`;
+  if (gioco.banner) h += `<div class="box oro">${esc(gioco.banner)}</div>`;
+  h += `<div class="box ${tocca ? 'tocca' : ''}"><b>${esc(g.nome)}</b> · ${g.aqua} Aqua<br>`;
+  if (S.fine) h += 'Partita finita: guarda il punteggio sullo schermo del tavolo.';
+  else if (inviato) h += '<span class="grigio">Scelta inviata...</span>';
+  else if (tocca) h += '<span class="oro">Tocca a te!</span>';
+  else h += `<span class="grigio">${S.fase === 'asta' ? 'Asta: offre ' : 'Turno di '}${esc(S.giocatori[chi].nome)}</span>`;
+  h += '</div>';
+  // comandi
+  if (tocca && v) h += comandi(S, g, v);
+  // mano e pile
+  h += '<h2>MANO</h2>';
+  h += g.mano.length ? '<div class="mano">' + g.mano.map((id) => `<img src="img/carte/${id}_w.webp" data-zoom="${id}_w">`).join('') + '</div>' : '<p class="grigio">Nessuna carta in mano.</p>';
+  h += '<h2>PILE</h2>';
+  const NP = { leo: 'Pila LEO', razzo: 'Razzo', av1: 'Avamposto 1', av2: 'Avamposto 2' };
+  for (const k of ['leo', 'razzo', 'av1', 'av2']) {
+    const pl = g.pile[k];
+    if (!pl) continue;
+    h += `<div class="box pila"><b>${NP[k]}</b> <span class="grigio">· ${esc((v && v.pos && v.pos[k]) || '')}${pl.ft ? ' · ' + pl.ft + ' serbatoi' : ''}${pl.glitch ? ' · GUASTO' : ''}</span><br>`;
+    h += pl.carte.map((c) => `<img src="${img(c)}" data-zoom="${c.c}_${c.l || 'w'}">`).join('') + '</div>';
+  }
+  h += '<h2>DIARIO</h2><div class="box grigio">' + S.log.slice(-8).reverse().map((l) => esc(l.t)).join('<br>') + '</div>';
+  app.innerHTML = h + finestra();
+  collega(v);
+}
+
+function comandi(S, g, v) {
+  let h = '';
+  const L = v.comandi;
+  if (S.fase === 'asta') {
+    const o = L.find((x) => x.id === 'offri');
+    const a = S.asta;
+    h += `<div class="box"><img src="img/carte/${a.carta}_w.webp" style="width:45%;float:right;border-radius:6px;margin-left:8px" data-zoom="${a.carta}_w">`;
+    h += `<b>Asta</b><br>Offerta migliore: <b class="oro">${a.offerta} Aqua</b> di ${esc(S.giocatori[a.migliore].nome)}.<br><span class="grigio">Chi apre vince le parità.</span><div style="clear:both"></div>`;
+    if (o) {
+      if (offerta === null) offerta = o.min;
+      offerta = Math.max(o.min, Math.min(o.max, offerta));
+      h += `<div class="riga"><button class="piccolo" data-off="-1">−</button><span class="num">${offerta}</span><button class="piccolo" data-off="1">+</button></div>`;
+      h += `<button class="op" data-offri="1">Offri ${offerta} Aqua</button>`;
+    }
+    h += '<button data-a=\'{"t":"passa"}\'>Passa</button></div>';
+    return h;
+  }
+  // pilotaggio
+  if (v.pilota && v.pilota.length) {
+    h += '<button data-gruppo="pilota">Pilota il razzo</button><div class="gruppo ' + (aperto === 'pilota' ? 'aperto' : '') + '">';
+    if (pilotaOpz < 0) {
+      for (const p of v.pilota) h += `<button data-opz="${p.opz}">${esc(p.t)}<br><span class="grigio">spinta netta ${p.netta} · consumo ${p.cons}</span></button>`;
+    } else {
+      const p = v.pilota.find((x) => x.opz === pilotaOpz);
+      h += `<div class="grigio">${esc(p.t)} · scegli la destinazione (siti in alto):</div>`;
+      h += `<button class="piccolo ${finao ? 'sel' : ''}" data-finao="1">FINAO sui pericoli: ${finao ? 'sì' : 'no (tiro il dado)'}</button>`;
+      for (const d of p.dest) h += `<button data-vola="${d.n}">${esc(d.t)}<br><span class="grigio">${d.acc} accensioni · ${d.carb} passi · ${d.per} pericoli${d.via ? ' · ' + esc(d.via) : ''}</span></button>`;
+      h += '<button class="piccolo" data-opz="-1">Altro propulsore</button>';
+    }
+    h += '</div>';
+  }
+  const gruppi = {};
+  for (const c of L) { (gruppi[c.g] = gruppi[c.g] || []).push(c); }
+  for (const nome of ['Operazione', 'Azioni gratuite']) {
+    if (!gruppi[nome]) continue;
+    h += `<button class="${nome === 'Operazione' ? 'op' : ''}" data-gruppo="${nome}">${nome} (${gruppi[nome].length})</button><div class="gruppo ${aperto === nome ? 'aperto' : ''}">`;
+    gruppi[nome].forEach((c) => { h += `<button data-cmd="${esc(c.id)}">${esc(c.t)}</button>`; });
+    h += '</div>';
+  }
+  h += '<button class="fine" data-a=\'{"t":"fine_turno"}\'>Fine turno</button>';
+  return h;
+}
+
+function finestra() {
+  if (!velo) return '';
+  if (velo.tipo === 'zoom') return `<div class="velo" data-chiudi="1"><div class="box zoom"><img src="img/carte/${velo.id}.webp"></div></div>`;
+  if (velo.tipo === 'num') {
+    const c = velo.c;
+    return `<div class="velo"><div class="box"><b>${esc(c.t)}</b><div class="riga" style="justify-content:center;margin:14px 0"><button class="piccolo" data-n="-1">−</button><span class="num">${velo.val}</span><button class="piccolo" data-n="1">+</button></div><button class="op" data-conferma="1">Conferma</button><button data-chiudi="1">Annulla</button></div></div>`;
+  }
+  return '';
+}
+
+function collega(v) {
+  app.querySelectorAll('[data-zoom]').forEach((e) => e.onclick = () => { velo = { tipo: 'zoom', id: e.dataset.zoom }; disegna(); });
+  app.querySelectorAll('[data-chiudi]').forEach((e) => e.onclick = () => { velo = null; disegna(); });
+  app.querySelectorAll('[data-gruppo]').forEach((e) => e.onclick = () => { aperto = aperto === e.dataset.gruppo ? '' : e.dataset.gruppo; disegna(); });
+  app.querySelectorAll('[data-a]').forEach((e) => e.onclick = () => manda(JSON.parse(e.dataset.a)));
+  app.querySelectorAll('[data-off]').forEach((e) => e.onclick = () => { offerta += Number(e.dataset.off); disegna(); });
+  app.querySelectorAll('[data-offri]').forEach((e) => e.onclick = () => manda({ t: 'offerta', valore: offerta }));
+  app.querySelectorAll('[data-opz]').forEach((e) => e.onclick = () => { pilotaOpz = Number(e.dataset.opz); disegna(); });
+  app.querySelectorAll('[data-finao]').forEach((e) => e.onclick = () => { finao = !finao; disegna(); });
+  app.querySelectorAll('[data-vola]').forEach((e) => e.onclick = () => manda({ t: 'muovi', opz: pilotaOpz, dest: Number(e.dataset.vola), finao }));
+  app.querySelectorAll('[data-cmd]').forEach((e) => e.onclick = () => {
+    const c = v.comandi.find((x) => x.id === e.dataset.cmd);
+    if (!c) return;
+    if (c.par) { velo = { tipo: 'num', c, val: c.par === 'ft' ? c.max : c.min }; disegna(); return; }
+    manda(c.a);
+  });
+  app.querySelectorAll('[data-n]').forEach((e) => e.onclick = () => { velo.val = Math.max(velo.c.min, Math.min(velo.c.max, velo.val + Number(e.dataset.n))); disegna(); });
+  app.querySelectorAll('[data-conferma]').forEach((e) => e.onclick = () => {
+    const a = Object.assign({}, velo.c.a);
+    a[velo.c.par] = velo.val;
+    manda(a);
+  });
+}
+
+avvia();
+</script>
+</body>
+</html>
