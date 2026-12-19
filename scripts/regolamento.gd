@@ -277,7 +277,7 @@ Durante la partita il pannello dei giocatori mostra il punteggio attuale di tutt
 
 [b]Online[/b]: crea una stanza dalla Nuova partita scegliendo posti «Smartphone» o «Online da casa». Gli smartphone inquadrano il QR code e ricevono le proprie scelte (la mappa resta sullo schermo comune); chi gioca da casa vede tutto il tavolo. Le partite si salvano da sole (anche su Firebase): riprendile dal menu.
 
-[b]Computer[/b]: i posti del computer giocano da soli con strategie tratte dai consigli dei giocatori esperti (missioni brevi verso siti idratati, economia delle aste, fabbriche, Glorie)."""],
+[b]Computer[/b]: i posti del computer seguono la guida strategica ufficiale (appendice W) e i consigli dei giocatori esperti: il primo robonauta decide la missione; razzo più leggero possibile; propulsore efficiente in crociera ed equipaggio per atterrare; niente partenze in stagione rossa; un solo lancio per missione; aste aperte a 0 e carte rivendute per fare Aqua; dopo la prima fabbrica, robonauti e raffinerie prodotti sul posto per la seconda missione."""],
 ]
 
 ## consiglio per il giocatore in base alla situazione

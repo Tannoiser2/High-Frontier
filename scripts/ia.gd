@@ -1,6 +1,13 @@
 class_name IA
 extends RefCounted
-## Giocatore del computer. Strategia ispirata alla guida ufficiale e ai consigli della Player Aid:
+## Giocatore del computer. Strategia dalla guida ufficiale (Appendice W1-W2: Marlett, Schiedler), dalla Player Aid
+## di Geoff Speare e dai consigli dei giocatori esperti (Tao of Gaming, BoardGameGeek):
+## - il primo robonauta determina la strategia; un piano di missione con la configurazione più leggera che funziona;
+## - conta soprattutto il consumo per accensione: crociera efficiente, atterraggio con l'equipaggio;
+## - accorciare il ciclo delle missioni: un solo lancio per missione, ricerca e rivendita per fare Aqua;
+## - non partire in stagione rossa; probabilità di successo della prospezione (dimensione, buggy, raygun);
+## - piano per le carte nere: robonauti e raffinerie prodotti nella fabbrica per la seconda missione.
+## Altri principi:
 ## - parti presto con quello che hai, non aspettare la combinazione "perfetta";
 ## - scegli siti vicini, con idratazione adatta alla tua ISRU e dimensione che ti permetta di ripartire;
 ## - preferisci tipi spettrali senza fabbriche (prezzo di borsa e punti più alti);
@@ -312,6 +319,13 @@ static func scegli_azione(r: Regole, i: int) -> Dictionary:
 				var prof_r := profilo_spinta(r, i)
 				if r.carburante(i) < int(ceil(float(prof_r["crociera"]))) and (r.pila(i, "av1") == null or r.pila(i, "av2") == null):
 					return {"t": "in_avamposto"}
+		elif raz != null and int(raz["pos"]) == Dati.leo and r.carburante(i) >= carburante_necessario(r, i, bers) and bool(piano(r, i, raz["carte"])["completo"]) and r.stagione() != "rosso":
+			# pronto a partire ma il bersaglio non si raggiunge: se ne sceglie un altro
+			mem["fermo_leo"] = int(mem.get("fermo_leo", 0)) + 1
+			if int(mem["fermo_leo"]) >= 2:
+				mem["fermo_leo"] = 0
+				mem["esclusi"] = mem.get("esclusi", []) + [bers]
+				mem["bersaglio"] = -1
 		else:
 			mem["fermo"] = 0
 	# 6) operazioni dopo il movimento
@@ -1081,7 +1095,9 @@ static func offerta(r: Regole, i: int) -> Dictionary:
 	nuovo.append({"c": id, "l": "w", "o": "l", "u": -1})
 	var g := prontezza(nuovo, ps) - prontezza(base, ps)
 	var massimo := 0
-	if g >= 1.0:
+	# con il kit completo gli Aqua servono per lancio e carburante: niente offerte
+	var soglia := 2.0 if kit_completo(r, i) else 1.0
+	if g >= soglia:
 		massimo = min(int(r.g(i)["aqua"]) - 3, int(round(g)))
 	var minimo := r.minimo_asta(i)
 	if minimo <= massimo:
