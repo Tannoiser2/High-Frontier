@@ -865,6 +865,14 @@ func _metti_ft(p: int, n: int, dest: String, quanti: int, come_carb: bool) -> vo
 		pl["ft"] = int(pl.get("ft", 0)) + quanti
 		if dest == "razzo":
 			pl["bagnata"] = Dati.aggiungi_massa(float(pl["bagnata"]), quanti)
+			_limita_bagnata(p, pl)
+
+## la scala della massa bagnata finisce a 32: il carburante che non ci sta più va perso
+func _limita_bagnata(p: int, pl: Dictionary) -> void:
+	var tetto: float = max(32.0, float(secca(pl)))
+	if float(pl["bagnata"]) > tetto:
+		pl["bagnata"] = tetto
+		diario("%s: massa bagnata oltre 32, il carburante in eccesso va perso." % g(p)["nome"])
 
 func _aggiungi_carburante(pl: Dictionary, quanti: int, grado: String) -> void:
 	var b := float(pl["bagnata"])
@@ -1230,6 +1238,7 @@ func _op_produzione(a: Dictionary) -> String:
 	pila(p, dest)["carte"].append(c)
 	if dest == "razzo":
 		pila(p, dest)["bagnata"] = Dati.aggiungi_massa(float(pila(p, dest)["bagnata"]), Dati.massa(c))
+		_limita_bagnata(p, pila(p, dest))
 	s["turno"]["op"] = true
 	diario("%s produce %s (lato nero) nella fabbrica di %s." % [g(p)["nome"], Dati.nome_carta(c), Dati.nome_nodo(n)])
 	eventi.append({"k": "produzione", "p": p, "n": n})
@@ -1335,6 +1344,7 @@ func _trasferisci(a: Dictionary) -> String:
 				dst["carte"].append(c)
 				if verso == "razzo":
 					dst["bagnata"] = Dati.aggiungi_massa(float(dst["bagnata"]), Dati.massa(c))
+					_limita_bagnata(p, dst)
 				break
 	if da_aqua:
 		g(p)["aqua"] -= ft

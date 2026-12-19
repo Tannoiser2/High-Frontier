@@ -304,7 +304,7 @@ static func firma_razzo(r: Regole, i: int) -> String:
 	for c in raz["carte"]:
 		u.append(int(c["u"]))
 	u.sort()
-	return "%d|%s|%s" % [int(raz["pos"]), str(u), r.stagione()]
+	return "%d|%s|%s|%.1f" % [int(raz["pos"]), str(u), r.stagione(), float(raz["bagnata"])]
 
 ## serbatoi minimi da caricare in LEO perché il viaggio riesca davvero (-1 se nemmeno col pieno)
 static func serbatoi_minimi(r: Regole, i: int, bers: int) -> int:
@@ -317,7 +317,7 @@ static func serbatoi_minimi(r: Regole, i: int, bers: int) -> int:
 		return int(mem.get("piano_q", -1))
 	var q := -1
 	# il viaggio riesce già con il carburante a bordo?
-	if r.carburante(i) > 0 and simula_viaggio(r, i, bers, 0, 8)["ok"]:
+	if r.carburante(i) > 0 and simula_viaggio(r, i, bers, 0, 10)["ok"]:
 		q = 0
 	else:
 		# ricerca: stima iniziale, poi a salti finché riesce, poi si stringe
@@ -327,22 +327,32 @@ static func serbatoi_minimi(r: Regole, i: int, bers: int) -> int:
 		while b < 32.0 and spazio < 40:
 			b = Dati.aggiungi_massa(b, 1)
 			spazio += 1
-		var prova: int = min(stima, spazio)
+		# tentativi crescenti (stima, poi raddoppi), sempre fino al pieno
+		var prove := []
+		var x: int = clamp(stima, 1, spazio)
+		while x < spazio and prove.size() < 4:
+			prove.append(x)
+			x = min(spazio, max(x + 3, x * 2))
+		prove.append(spazio)
 		var ok_q := -1
-		var tentativi := 0
-		while prova <= spazio and tentativi < 3:
-			tentativi += 1
-			if simula_viaggio(r, i, bers, prova, 8)["ok"]:
-				ok_q = prova
+		var fallito := 0
+		for pv in prove:
+			if simula_viaggio(r, i, bers, pv, 10)["ok"]:
+				ok_q = pv
 				break
-			if prova == spazio:
-				break
-			prova = min(spazio, prova + max(3, prova))
+			fallito = pv
+		if ok_q > 0 and ok_q - fallito > 2:
+			# ricerca binaria fra l'ultimo fallimento e il primo successo
+			var lo := fallito
+			var hi := ok_q
+			while hi - lo > 2:
+				var mid := (lo + hi) / 2
+				if simula_viaggio(r, i, bers, mid, 10)["ok"]:
+					hi = mid
+				else:
+					lo = mid
+			ok_q = hi
 		if ok_q > 0:
-			# si prova a risparmiare qualche serbatoio
-			var meno: int = max(1, ok_q - max(1, ok_q / 3))
-			if meno < ok_q and simula_viaggio(r, i, bers, meno, 8)["ok"]:
-				ok_q = meno
 			q = ok_q + 1   # un serbatoio di margine per i dadi
 			q = min(q, spazio)
 	mem["piano_chiave"] = chiave
@@ -855,7 +865,20 @@ static func _assembla(r: Regole, i: int, bers: int) -> Dictionary:
 	if razzo != null:
 		tutte.append_array(razzo["carte"])
 	# la configurazione più leggera che funziona; l'equipaggio se serve (atterraggio, Gloria) o se non c'è propulsore
-	var vogliamo := configurazione(r, i, tutte)
+	tutte.sort_custom(func(a, b): return int(a["u"]) < int(b["u"]))
+	# la configurazione scelta si ricorda finché le carte disponibili non cambiano (niente andirivieni LEO/razzo)
+	var mem0: Dictionary = r.g(i)["ia_mem"]
+	var firma_t := str(tutte.map(func(c): return int(c["u"])))
+	var vogliamo := []
+	if mem0.get("config_firma", "") == firma_t:
+		var uids: Array = mem0.get("config_uids", [])
+		for c in tutte:
+			if int(c["u"]) in uids:
+				vogliamo.append(c)
+	else:
+		vogliamo = configurazione(r, i, tutte)
+		mem0["config_firma"] = firma_t
+		mem0["config_uids"] = vogliamo.map(func(c): return int(c["u"]))
 	var serve_crew: bool = int(si["sz"]) >= 3 or r.s["glorie"][int(Dati.nodi[bers]["z"])]["stato"] == "mappa"
 	for c in tutte:
 		if c.get("crew", false) and serve_crew and not c in vogliamo:
@@ -890,6 +913,24 @@ static func _assembla(r: Regole, i: int, bers: int) -> Dictionary:
 	if q < 0:
 		mem["bersaglio"] = -1
 		return {}
+	var aq := int(r.g(i)["aqua"])
+	if q > aq and int(mem.get("alt_anno", -1)) != int(r.s["anno"]):
+		# troppi Aqua per questo bersaglio: si cerca (una volta l'anno) una meta più vicina alla portata
+		mem["alt_anno"] = int(r.s["anno"])
+		var escl_orig: Array = mem.get("esclusi", []).duplicate()
+		var prova := bers
+		for k in 3:
+			mem["esclusi"] = mem.get("esclusi", []) + [prova]
+			prova = scegli_bersaglio(r, i)
+			if prova < 0:
+				break
+			var q2 := serbatoi_minimi(r, i, prova)
+			if q2 >= 0 and q2 <= aq:
+				bers = prova
+				q = q2
+				break
+		mem["esclusi"] = escl_orig
+		mem["bersaglio"] = bers
 	if q > 0 and float(razzo["bagnata"]) < 32.0 and int(r.g(i)["aqua"]) >= q:
 		return {"t": "trasferisci", "da": "leo", "a": "razzo", "carte": [], "ft": q, "carburante": true}
 	return {}
@@ -1138,6 +1179,16 @@ static func _fai_soldi(r: Regole, i: int) -> Dictionary:
 			return {"t": "op_asta", "mazzo": mz, "offerta": 0}
 	return {"t": "op_reddito"}
 
+
+## stima dei serbatoi per la missione che si farebbe con il kit (per sapere quanti Aqua mettere da parte)
+static func stima_serbatoi(r: Regole, i: int) -> int:
+	var prof := profilo_spinta(r, i)
+	var cr: float = float(prof["crociera"])
+	if cr > 50.0:
+		return 10
+	# missione tipica verso un vicino sito: 4 accensioni più margine; in passi, poi in serbatoi (circa uno per passo sotto massa 12)
+	return int(clamp(ceil(cr * 4.0 + 2.0), 4, 14))
+
 static func _lancio_utile(r: Regole, i: int, tutto: bool) -> Dictionary:
 	var p := r.g(i)
 	var inu := inutili(r, i)
@@ -1179,12 +1230,15 @@ static func _operazione_economica(r: Regole, i: int, bers: int) -> Dictionary:
 		return _fai_soldi(r, i)
 	# B) kit completo contando la mano: un solo lancio con tutto il necessario
 	if in_leo and kit_completo(r, i):
+		# un solo lancio per missione (guida W2), e solo con gli Aqua anche per il carburante:
+		# carte ferme in LEO ad aspettare il carburante finiscono sotto le esplosioni sulla rampa
 		var l := _lancio_utile(r, i, true)
-		if l.is_empty() and int(p["aqua"]) >= 3:
-			# non bastano gli Aqua per tutto: intanto in orbita quello che si può (meglio che aspettare anni)
-			l = _lancio_utile(r, i, false)
 		if not l.is_empty():
-			return l
+			var costo_l := 0
+			for x in l["carte"]:
+				costo_l += Dati.massa({"c": x["id"], "l": "w", "o": x["o"]})
+			if int(p["aqua"]) >= costo_l + stima_serbatoi(r, i) / 8:
+				return l
 		return _fai_soldi(r, i)
 	# C) mano piena: in orbita le carte utili, altrimenti via la meno utile
 	if r.limite_accademico(i) or p["mano"].size() >= 3:
