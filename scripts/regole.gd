@@ -681,7 +681,7 @@ func _op_mercato(a: Dictionary) -> String:
 	var sp: String = Dati.carte[c["c"]]["b"]["spec"]
 	var v := prezzo(sp)
 	pila(p, dove[0])["carte"].remove_at(dove[1])
-	g(p)["mano"].append(c["c"])
+	s["mazzi"][Dati.carte[c["c"]]["mazzo"]].append(c["c"])
 	g(p)["aqua"] += v
 	s["turno"]["op"] = true
 	diario("%s vende %s (lato nero, tipo %s) al libero mercato: +%d Aqua." % [g(p)["nome"], Dati.nome_carta(c), sp, v])
@@ -1242,6 +1242,12 @@ func _op_consegna(a: Dictionary) -> String:
 	if pl["glitch"] and not _tiro_guasto(p, k):
 		s["turno"]["op"] = true
 		return ""
+	# il guasto può aver tolto carte: si ritrova la carta
+	dv = trova_carta(p, uid)
+	if dv.is_empty() or pila(p, k) == null:
+		s["turno"]["op"] = true
+		return ""
+	pl = pila(p, k)
 	pl["ft"] = int(pl["ft"]) - costo
 	pl["carte"].remove_at(dv[1])
 	if k == "razzo":

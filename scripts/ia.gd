@@ -249,6 +249,27 @@ static func scegli_azione(r: Regole, i: int) -> Dictionary:
 			mem["esclusi"] = mem.get("esclusi", []) + [bers]
 			mem["bersaglio"] = scegli_bersaglio(r, i)
 			bers = int(mem["bersaglio"])
+	# 3c) razzo su una mia fabbrica: le carte degli avamposti lì passano nel razzo; senza piano il razzo resta come avamposto
+	if rz != null and int(rz["pos"]) != Dati.leo and r.sito_info(int(rz["pos"]))["fab"] and int(r.sito_info(int(rz["pos"]))["claim"]) == i:
+		var qui: int = int(rz["pos"])
+		for k in ["av1", "av2"]:
+			var av = r.pila(i, k)
+			if av == null or int(av["pos"]) != qui:
+				continue
+			var prendi := []
+			for c in av["carte"]:
+				if not c.get("crew", false) and Dati.mazzo_di(c["c"]) in ["robonaut", "refinery", "thruster", "generator", "reactor"]:
+					prendi.append(int(c["u"]))
+			if not prendi.is_empty():
+				return {"t": "trasferisci", "da": k, "a": "razzo", "carte": prendi, "ft": 0}
+	# razzo fermo su un sito senza più robonauta/raffineria (missione finita): diventa avamposto, nuova missione dalla Terra
+	if rz != null and int(rz["pos"]) != Dati.leo and Dati.nodi[int(rz["pos"])].has("sito"):
+		if not bool(piano(r, i, rz["carte"])["completo"]) and t["op"]:
+			mem["dopo_fab"] = int(mem.get("dopo_fab", 0)) + 1
+			if int(mem["dopo_fab"]) >= 2 and (r.pila(i, "av1") == null or r.pila(i, "av2") == null):
+				mem["dopo_fab"] = 0
+				mem["bersaglio"] = -1
+				return {"t": "in_avamposto"}
 	# 4) assemblaggio del razzo in LEO
 	if not t["mosso"]:
 		a = _assembla(r, i, bers)
@@ -267,6 +288,10 @@ static func scegli_azione(r: Regole, i: int) -> Dictionary:
 				mem["fermo"] = 0
 				mem["esclusi"] = mem.get("esclusi", []) + [bers]
 				mem["bersaglio"] = -1
+				# rimasto a secco nello spazio: il razzo diventa un relitto (avamposto) e si prepara una nuova missione
+				var prof_r := profilo_spinta(r, i)
+				if r.carburante(i) < int(ceil(float(prof_r["crociera"]))) and (r.pila(i, "av1") == null or r.pila(i, "av2") == null):
+					return {"t": "in_avamposto"}
 		else:
 			mem["fermo"] = 0
 	# 6) operazioni dopo il movimento
@@ -362,6 +387,12 @@ static func profilo_spinta(r: Regole, i: int) -> Dictionary:
 	return {"max": mx, "crociera": cr}
 
 static func scegli_bersaglio(r: Regole, i: int) -> int:
+	var n := _scegli_bersaglio(r, i, 1.0)
+	if n < 0:
+		n = _scegli_bersaglio(r, i, 1.6)
+	return n
+
+static func _scegli_bersaglio(r: Regole, i: int, largo: float) -> int:
 	# ISRU dei robonauti che funzionano davvero (con i supporti posseduti)
 	var isru := 9
 	var ha_buggy := false
@@ -403,13 +434,13 @@ static func scegli_bersaglio(r: Regole, i: int) -> int:
 			continue
 		var b: float = dist[n][0] if dist.has(n) else 99.0
 		var turni: float = float(dist[n][1]) if dist.has(n) else 99.0
-		if b > 9.0 or turni > 8:
+		if b > 9.0 * largo or turni > 8 * largo:
 			continue
 		# atterraggio: serve spinta maggiore della dimensione (o un'aerofrenata sui siti con atmosfera)
 		if int(si["sz"]) >= int(prof["max"]) and not si.get("atm", false):
 			continue
 		# carburante: siti lontani con un propulsore assetato sono missioni impossibili
-		if float(prof["crociera"]) < 50.0 and b * float(prof["crociera"]) > 26.0:
+		if float(prof["crociera"]) < 50.0 and b * float(prof["crociera"]) > 26.0 * largo:
 			continue
 		var v := 2.0
 		var nf := r.num_fabbriche(si["sp"])
@@ -425,7 +456,7 @@ static func scegli_bersaglio(r: Regole, i: int) -> int:
 		if r.s["glorie"][int(Dati.nodi[n]["z"])]["stato"] == "mappa":
 			v += 0.8
 		if int(r.sito_info(n)["claim"]) == i:
-			v += 3.0   # già mio: va industrializzato
+			v += 3.0   # già mio: va industrializzato (serve un razzo con robonauta e raffineria)
 		# probabilità di successo della prospezione (dado ≤ dimensione; 6+ automatico; buggy = un nuovo tiro)
 		var pr: float = 1.0 if int(si["sz"]) >= 6 else float(si["sz"]) / 6.0
 		if ha_buggy:
@@ -522,10 +553,17 @@ static func _operazione_sul_posto(r: Regole, i: int) -> Dictionary:
 				return {"t": "op_rifornimento", "pila": "razzo", "tipo": "fabbrica", "dest": "razzo", "carburante": true}
 		if r.applica_prova({"t": "op_rifornimento", "pila": "razzo", "tipo": "isru", "dest": "razzo", "carburante": true}):
 			return {"t": "op_rifornimento", "pila": "razzo", "tipo": "isru", "dest": "razzo", "carburante": true}
-	# produzione nelle fabbriche
+	# produzione nelle fabbriche (prima robonauti e raffinerie: la seconda missione parte dalla fabbrica)
+	var ordine_mano: Array = r.g(i)["mano"].duplicate()
+	var pri := {"robonaut": 0, "refinery": 1, "thruster": 2}
+	ordine_mano.sort_custom(func(x, y): return pri.get(Dati.carte[x]["mazzo"], 5) < pri.get(Dati.carte[y]["mazzo"], 5))
 	for n in r.fabbriche_di(i):
 		var sp: String = Dati.nodi[n]["sito"]["sp"]
-		for id in r.g(i)["mano"]:
+		var rz_f = r.pila(i, "razzo")
+		for id in ordine_mano:
+			if Dati.carte[id]["b"].get("spec", "") == sp and rz_f != null and int(rz_f["pos"]) == n and Dati.carte[id]["mazzo"] in ["robonaut", "refinery", "thruster"]:
+				return {"t": "op_produzione", "id": id, "sito": n, "o": "l", "pila": "razzo"}
+		for id in ordine_mano:
 			if Dati.carte[id]["b"].get("spec", "") == sp:
 				var liberi := 0
 				for k in ["av1", "av2"]:
@@ -551,7 +589,7 @@ static func _operazione_sul_posto(r: Regole, i: int) -> Dictionary:
 			continue
 		var costo := r.costo_consegna(n)
 		if int(pl.get("ft", 0)) >= costo:
-			return {"t": "op_consegna", "carta": nere[0]["u"]}
+			return {"t": "op_consegna", "carta": nere[0]["u"], "pila": k}
 		return {"t": "op_rifornimento", "pila": k, "tipo": "fabbrica", "dest": k, "carburante": false}
 	# vendi carte nere in LEO
 	var leo: Dictionary = r.pila(i, "leo")
@@ -727,7 +765,7 @@ static func carburante_necessario(r: Regole, i: int, bers: int) -> int:
 			extra = 0.0   # serve aerofrenata o fabbrica: si tenta comunque
 		else:
 			extra = (cons_max - crociera) * min(2.0, b)
-	return int(ceil((b + 1.0) * crociera + extra + 1.0))
+	return int(ceil((b + 1.5) * crociera + extra + 2.0))
 
 ## serbatoi da aggiungere al razzo per avere almeno 'passi' di carburante
 static func serbatoi_per(r: Regole, i: int, passi: int) -> int:
