@@ -227,12 +227,28 @@ static func destinazioni(stato: Dictionary, p: int, partenza: int, opz: Dictiona
 		"per": 0, "obe": false, "fasce": [], "prec": null, "via": "", "lungh": 0}
 	_spingi(heap, s0)
 	var sito_partenza = Dati.sito(partenza)
+	var estratti := 0
+	var scartati := 0
+	# ricerca mirata (pianificatore): si scartano gli spazi che allontanano troppo dal bersaglio
+	var verso: Dictionary = ctx.get("verso", {})
+	var limite_verso: float = float(verso.get(partenza, 99.0)) + float(ctx.get("margine", 2.5))
 	while not heap.is_empty():
 		var st: Dictionary = _estrai(heap)
-		var key := "%d|%s|%d|%d|%d|%d|%s" % [st["n"], st["dir"], st["da"], st["acc"], st["bonus"], st["pir"], st["obe"]]
-		if dist.has(key):
+		# dominanza: uno stato nello stesso punto (stessa direzione e provenienza) già estratto con carburante
+		# non superiore, accensioni non superiori e più bonus e piroette gratuite rende inutile questo
+		var key := "%d|%s|%d|%s" % [st["n"], st["dir"], st["da"], st["obe"]]
+		var dominato := false
+		var etichette: Array = dist.get(key, [])
+		for e in etichette:
+			if e[0] <= st["acc"] and e[1] >= st["bonus"] and e[2] >= st["pir"] and e[3] <= st["per"]:
+				dominato = true
+				break
+		if dominato:
+			scartati += 1
 			continue
-		dist[key] = true
+		estratti += 1
+		etichette.append([st["acc"], st["bonus"], st["pir"], st["per"]])
+		dist[key] = etichette
 		var n: int = st["n"]
 		var nd: Dictionary = Dati.nodi[n]
 		var fermabile: bool = not (nd["t"] == "burn" and nd.get("ld", 0) > 0)
@@ -245,6 +261,8 @@ static func destinazioni(stato: Dictionary, p: int, partenza: int, opz: Dictiona
 		for ad in Dati.adiacenti[n]:
 			var m: int = ad["m"]
 			if ad["lb"] == "0" or m == st["da"]:
+				continue
+			if not verso.is_empty() and float(verso.get(m, 99.0)) > limite_verso:
 				continue
 			var md: Dictionary = Dati.nodi[m]
 			var ns := st.duplicate()
@@ -320,7 +338,18 @@ static func destinazioni(stato: Dictionary, p: int, partenza: int, opz: Dictiona
 				ns["atterrato"] = true
 			if ns["carb"] > carb + 0.0001:
 				continue
+			# già dominato da uno stato estratto: inutile metterlo in coda
+			var k2 := "%d|%s|%d|%s" % [m, ns["dir"], n, ns["obe"]]
+			var dom2 := false
+			for e in dist.get(k2, []):
+				if e[0] <= ns["acc"] and e[1] >= ns["bonus"] and e[2] >= ns["pir"] and e[3] <= ns["per"]:
+					dom2 = true
+					break
+			if dom2:
+				continue
 			_spingi(heap, ns)
+	if OS.has_environment("CONTA"):
+		print("estratti ", estratti, " scartati ", scartati)
 	var out := {}
 	for k in migliori:
 		var st: Dictionary = migliori[k]["stato"]
@@ -358,43 +387,41 @@ static func _minore(a: Array, b: Array) -> bool:
 			return a[i] < b[i]
 	return false
 
-## coda di priorità semplice (heap binario) su [carb, pericoli, accensioni, lunghezza]
-static func _chiave(s: Dictionary) -> Array:
-	return [s["carb"], s["per"], s["acc"], s["lungh"]]
-
+## coda di priorità (heap binario) su un numero solo: carburante, poi pericoli, accensioni, lunghezza
 static func _spingi(h: Array, s: Dictionary) -> void:
+	var pr: float = float(s["carb"]) * 1.0e9 + float(s["per"]) * 1.0e6 + float(s["acc"]) * 1.0e3 + float(s["lungh"])
+	s["pr"] = pr
 	h.append(s)
 	var i := h.size() - 1
 	while i > 0:
-		var p := (i - 1) / 2
-		if _minore(_chiave(h[i]), _chiave(h[p])):
-			var t = h[i]
+		var p := (i - 1) >> 1
+		if pr < float(h[p]["pr"]):
 			h[i] = h[p]
-			h[p] = t
 			i = p
 		else:
 			break
+	h[i] = s
 
 static func _estrai(h: Array) -> Dictionary:
 	var top: Dictionary = h[0]
-	var ultimo = h.pop_back()
-	if h.size() > 0:
-		h[0] = ultimo
+	var ultimo: Dictionary = h.pop_back()
+	var n := h.size()
+	if n > 0:
+		var pu: float = ultimo["pr"]
 		var i := 0
 		while true:
 			var l := 2 * i + 1
-			var r := l + 1
-			var m := i
-			if l < h.size() and _minore(_chiave(h[l]), _chiave(h[m])):
-				m = l
-			if r < h.size() and _minore(_chiave(h[r]), _chiave(h[m])):
-				m = r
-			if m == i:
+			if l >= n:
 				break
-			var t = h[i]
-			h[i] = h[m]
-			h[m] = t
-			i = m
+			var m := l
+			if l + 1 < n and float(h[l + 1]["pr"]) < float(h[l]["pr"]):
+				m = l + 1
+			if float(h[m]["pr"]) < pu:
+				h[i] = h[m]
+				i = m
+			else:
+				break
+		h[i] = ultimo
 	return top
 
 ## --------------------------------------------------------------- pianificatore di missione (più turni)

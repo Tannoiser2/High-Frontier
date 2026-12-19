@@ -1665,7 +1665,7 @@ func contesto_movimento(p: int) -> Dictionary:
 		"fabbrica_partenza": si["fab"] and (int(si["claim"]) == p or puo_reato(p, pos)),
 		"fabbrica_sicura": si["col"] or powersat(p)}
 
-func destinazioni(p: int, oi: int) -> Dictionary:
+func destinazioni(p: int, oi: int, verso := {}) -> Dictionary:
 	var pl = pila(p, "razzo")
 	if pl == null:
 		return {}
@@ -1677,7 +1677,10 @@ func destinazioni(p: int, oi: int) -> Dictionary:
 	if o["sporco"] == false and pl.get("grado", "blu") == "grigio" and carb > 0:
 		# propulsore ad acqua con carburante sporco: può solo veleggiare
 		carb = 0.0
-	return Navigazione.destinazioni(s, p, int(pl["pos"]), o, carb, contesto_movimento(p))
+	var ctx := contesto_movimento(p)
+	if not verso.is_empty():
+		ctx["verso"] = verso
+	return Navigazione.destinazioni(s, p, int(pl["pos"]), o, carb, ctx)
 
 ## esegue il movimento: a = {opz: indice, dest: nodo, finao: bool}
 func _muovi(a: Dictionary) -> String:

@@ -17,6 +17,7 @@ extends RefCounted
 const DESTINAZIONI_INIZIALI := ["Ceres", "Mars: north pole", "Flora", "Hertha", "Vesta", "Lutetia", "Deimos", "Phobos", "Eros", "Nereus"]
 
 static var cache_dist := {}
+static var in_simulazione := false   # durante la simulazione di un viaggio non valgono i controlli di partenza
 
 static func distanze(n: int) -> Dictionary:
 	if not cache_dist.has(n):
@@ -233,6 +234,121 @@ static func inutili(r: Regole, i: int) -> Array:
 			out.append(id)
 	return out
 
+
+## ---------------------------------------------------------------- pianificatore turno per turno
+## Simula il viaggio del razzo verso il bersaglio su una copia della partita, con il motore delle regole vero:
+## ogni turno sceglie la mossa come farebbe l'IA, la esegue (percorsi, piroette, sorvoli, aerofrenate, atterraggi,
+## consumo), poi avanza la stagione del ciclo solare. Si ferma all'arrivo, se il razzo è perso o bloccato.
+## serbatoi: acqua da caricare in LEO prima di partire (pagata con Aqua di prova).
+## Ritorna {ok, turni, carb_usato, carb_rimasto, prima: prima mossa}.
+static func simula_viaggio(r: Regole, i: int, bers: int, serbatoi := 0, max_turni := 10) -> Dictionary:
+	var c := Regole.new(r.s.duplicate(true))
+	c.s["corrente"] = i
+	c.s["fase"] = "turno"
+	c.s["asta"] = {}
+	c._nuovo_turno()
+	var g := c.g(i)
+	g["aqua"] = 999
+	g["ia_mem"] = {"bersaglio": bers}
+	var raz = c.pila(i, "razzo")
+	var esito := {"ok": false, "turni": 0, "carb_usato": 0, "carb_rimasto": 0, "prima": {}}
+	if raz == null:
+		return esito
+	if serbatoi > 0:
+		if int(raz["pos"]) != Dati.leo:
+			return esito
+		if c.applica({"t": "trasferisci", "da": "leo", "a": "razzo", "carte": [], "ft": serbatoi, "carburante": true}, i) != "":
+			return esito
+	var carb0 := c.carburante(i)
+	var vecchio := in_simulazione
+	in_simulazione = true
+	for turno in max_turni:
+		raz = c.pila(i, "razzo")
+		if raz == null:
+			break
+		if int(raz["pos"]) == bers:
+			esito["ok"] = true
+			esito["turni"] = turno
+			break
+		var a := _movimento(c, i, bers)
+		if a.is_empty():
+			break
+		a["finao"] = true
+		if turno == 0:
+			esito["prima"] = a
+		if c.applica(a, i) != "":
+			break
+		raz = c.pila(i, "razzo")
+		if raz != null and int(raz["pos"]) == bers:
+			esito["ok"] = true
+			esito["turni"] = turno + 1
+			break
+		# turno successivo: avanza il ciclo solare (senza eventi né altri giocatori)
+		c.s["sole"] = (int(c.s["sole"]) + 1) % 12
+		c._nuovo_turno()
+	in_simulazione = vecchio
+	raz = c.pila(i, "razzo")
+	if raz != null:
+		esito["carb_rimasto"] = c.carburante(i)
+		esito["carb_usato"] = carb0 - c.carburante(i)
+	else:
+		esito["ok"] = false
+	return esito
+
+## firma del razzo (carte e posizione): il piano di viaggio si ricalcola solo se cambia
+static func firma_razzo(r: Regole, i: int) -> String:
+	var raz = r.pila(i, "razzo")
+	if raz == null:
+		return ""
+	var u := []
+	for c in raz["carte"]:
+		u.append(int(c["u"]))
+	u.sort()
+	return "%d|%s|%s" % [int(raz["pos"]), str(u), r.stagione()]
+
+## serbatoi minimi da caricare in LEO perché il viaggio riesca davvero (-1 se nemmeno col pieno)
+static func serbatoi_minimi(r: Regole, i: int, bers: int) -> int:
+	var raz = r.pila(i, "razzo")
+	if raz == null:
+		return -1
+	var mem: Dictionary = r.g(i)["ia_mem"]
+	var chiave := "%s|%d|%d" % [firma_razzo(r, i), bers, r.carburante(i)]
+	if mem.get("piano_chiave", "") == chiave:
+		return int(mem.get("piano_q", -1))
+	var q := -1
+	# il viaggio riesce già con il carburante a bordo?
+	if r.carburante(i) > 0 and simula_viaggio(r, i, bers, 0, 8)["ok"]:
+		q = 0
+	else:
+		# ricerca: stima iniziale, poi a salti finché riesce, poi si stringe
+		var stima: int = max(1, serbatoi_per(r, i, carburante_necessario(r, i, bers)))
+		var spazio := 0
+		var b := float(raz["bagnata"])
+		while b < 32.0 and spazio < 40:
+			b = Dati.aggiungi_massa(b, 1)
+			spazio += 1
+		var prova: int = min(stima, spazio)
+		var ok_q := -1
+		var tentativi := 0
+		while prova <= spazio and tentativi < 3:
+			tentativi += 1
+			if simula_viaggio(r, i, bers, prova, 8)["ok"]:
+				ok_q = prova
+				break
+			if prova == spazio:
+				break
+			prova = min(spazio, prova + max(3, prova))
+		if ok_q > 0:
+			# si prova a risparmiare qualche serbatoio
+			var meno: int = max(1, ok_q - max(1, ok_q / 3))
+			if meno < ok_q and simula_viaggio(r, i, bers, meno, 8)["ok"]:
+				ok_q = meno
+			q = ok_q + 1   # un serbatoio di margine per i dadi
+			q = min(q, spazio)
+	mem["piano_chiave"] = chiave
+	mem["piano_q"] = q
+	return q
+
 ## ---------------------------------------------------------------- scelta dell'azione
 static func scegli_azione(r: Regole, i: int) -> Dictionary:
 	var s := r.s
@@ -302,7 +418,14 @@ static func scegli_azione(r: Regole, i: int) -> Dictionary:
 		a = _assembla(r, i, bers)
 		if not a.is_empty():
 			return a
-	# 5) movimento
+	# 5) movimento (in volo guidato dal pianificatore turno per turno)
+	if not t["mosso"] and r.pila(i, "razzo") != null and bers >= 0 and int(r.pila(i, "razzo")["pos"]) != Dati.leo and int(r.pila(i, "razzo")["pos"]) != bers:
+		var sim := simula_viaggio(r, i, bers, 0, 8)
+		if sim["ok"] and not sim["prima"].is_empty():
+			return sim["prima"]
+		var sosta := _sosta_rifornimento(r, i)
+		if not sosta.is_empty():
+			return sosta
 	if not t["mosso"] and r.pila(i, "razzo") != null and bers >= 0:
 		a = _movimento(r, i, bers)
 		if not a.is_empty():
@@ -751,21 +874,24 @@ static func _assembla(r: Regole, i: int, bers: int) -> Dictionary:
 			via.append(int(c["u"]))
 	if not via.is_empty() and via.size() < razzo["carte"].size():
 		return {"t": "trasferisci", "da": "razzo", "a": "leo", "carte": via, "ft": 0}
-	# carburante
+	# carburante: quanto ne serve lo dice il pianificatore (viaggio simulato turno per turno)
 	var mem: Dictionary = r.g(i)["ia_mem"]
-	var serve := carburante_necessario(r, i, bers)
-	if serve < 0:
+	var q := serbatoi_minimi(r, i, bers)
+	var tentativi := 0
+	while q < 0 and tentativi < 3:
+		# il pianificatore dice che non ci si arriva: si prova il prossimo bersaglio
+		tentativi += 1
 		mem["esclusi"] = mem.get("esclusi", []) + [bers]
+		bers = scegli_bersaglio(r, i)
+		mem["bersaglio"] = bers
+		if bers < 0:
+			return {}
+		q = serbatoi_minimi(r, i, bers)
+	if q < 0:
 		mem["bersaglio"] = -1
 		return {}
-	if r.carburante(i) < serve:
-		var q := serbatoi_per(r, i, serve)
-		if q < 0:
-			mem["esclusi"] = mem.get("esclusi", []) + [bers]
-			mem["bersaglio"] = -1
-			return {}
-		if q > 0 and float(razzo["bagnata"]) < 32.0 and int(r.g(i)["aqua"]) >= q:
-			return {"t": "trasferisci", "da": "leo", "a": "razzo", "carte": [], "ft": q, "carburante": true}
+	if q > 0 and float(razzo["bagnata"]) < 32.0 and int(r.g(i)["aqua"]) >= q:
+		return {"t": "trasferisci", "da": "leo", "a": "razzo", "carte": [], "ft": q, "carburante": true}
 	return {}
 
 ## passi di carburante necessari per raggiungere il bersaglio dalla posizione del razzo (-1 se impossibile)
@@ -835,15 +961,32 @@ static func _movimento(r: Regole, i: int, bers: int) -> Dictionary:
 			crociera = min(crociera, float(o["consumo"]))
 	if crociera > 50.0:
 		return {}
-	if pos == Dati.leo and not bool(piano(r, i, razzo["carte"])["completo"]):
+	if pos == Dati.leo and not in_simulazione and not bool(piano(r, i, razzo["carte"])["completo"]):
 		return {}
 	# 1) il bersaglio si raggiunge in questo turno con qualche propulsore (anche l'equipaggio per atterrare):
 	#    si sceglie quello che consuma meno (guida ufficiale: crociera efficiente, atterraggio con l'equipaggio)
 	var best := {}
 	var bv := INF
 	var dest_cache := {}
+	# opzioni da valutare: crociera (consumo minimo) e spinta massima (atterraggi); tutte solo fuori simulazione
+	var da_valutare := []
+	var ic := -1
+	var im := -1
 	for oi in opz.size():
-		var dd := r.destinazioni(i, oi)
+		if int(opz[oi]["netta"]) >= 1 and (ic < 0 or float(opz[oi]["consumo"]) < float(opz[ic]["consumo"])):
+			ic = oi
+		if im < 0 or int(opz[oi]["netta"]) > int(opz[im]["netta"]):
+			im = oi
+	if in_simulazione:
+		if ic >= 0:
+			da_valutare.append(ic)
+		if im >= 0 and im != ic:
+			da_valutare.append(im)
+	else:
+		da_valutare = range(opz.size())
+	var verso_sim: Dictionary = Navigazione.distanze_verso(bers) if in_simulazione else {}
+	for oi in da_valutare:
+		var dd := r.destinazioni(i, oi, verso_sim)
 		dest_cache[oi] = dd
 		if not dd.has(bers):
 			continue
@@ -859,11 +1002,10 @@ static func _movimento(r: Regole, i: int, bers: int) -> Dictionary:
 	if not best.is_empty() and bv < 30.0:
 		return best
 	# 2) niente voli lunghi in stagione rossa (fasce di radiazione +2, brillamenti) né partenze senza carburante
-	if r.stagione() == "rosso" and pos == Dati.leo:
+	if r.stagione() == "rosso" and pos == Dati.leo and not in_simulazione:
 		return {}
-	if pos == Dati.leo:
-		var serve := carburante_necessario(r, i, bers)
-		if serve < 0 or carb < serve:
+	if pos == Dati.leo and not in_simulazione:
+		if serbatoi_minimi(r, i, bers) != 0:
 			return {}
 		# si parte solo con robonauta e raffineria funzionanti a bordo
 		if not bool(piano(r, i, razzo["carte"])["completo"]):
@@ -873,7 +1015,7 @@ static func _movimento(r: Regole, i: int, bers: int) -> Dictionary:
 	var cur: float = verso.get(pos, 99.0)
 	best = {}
 	bv = INF
-	for oi in opz.size():
+	for oi in da_valutare:
 		var o: Dictionary = opz[oi]
 		if float(o["consumo"]) > crociera * 1.6 and int(o["netta"]) < 3:
 			continue
@@ -894,6 +1036,47 @@ static func _movimento(r: Regole, i: int, bers: int) -> Dictionary:
 			if costo < bv:
 				bv = costo
 				best = {"t": "muovi", "opz": oi, "dest": int(n), "finao": per > 0 and paga}
+	return best
+
+
+## il viaggio non riesce più: atterra su un sito raggiungibile in questo turno dove rifornirsi (o da prospettare)
+static func _sosta_rifornimento(r: Regole, i: int) -> Dictionary:
+	var raz = r.pila(i, "razzo")
+	var isru := 9
+	for pf in r.piattaforme(i, "razzo"):
+		isru = min(isru, int(pf["isru"]))
+	var aqua := int(r.g(i)["aqua"])
+	var costo_finao := 3 if r.privilegio(i) == "finao3" else 4
+	var best := {}
+	var bv := INF
+	var opz := r.opzioni_razzo(i)
+	for oi in opz.size():
+		var dd := r.destinazioni(i, oi)
+		for n in dd:
+			var nd: Dictionary = Dati.nodi[int(n)]
+			if not nd.has("sito") or int(n) == int(raz["pos"]):
+				continue
+			var info: Dictionary = dd[n]
+			if not info.get("atterrato", false):
+				continue
+			var st := r.sito_info(int(n))
+			var fab_mia: bool = st["fab"] and int(st["claim"]) == i
+			var idr := r.idratazione(i, int(n))
+			if idr < isru and not fab_mia:
+				continue
+			var per := int(info["pericoli"])
+			if per * costo_finao > aqua:
+				continue
+			var v: float = float(info["carb"]) - (idr - isru) * 2.0 - (10.0 if fab_mia else 0.0)
+			if _bersaglio_valido(r, i, int(n)) and int(st["claim"]) < 0:
+				v -= 3.0
+			if v < bv:
+				bv = v
+				best = {"t": "muovi", "opz": oi, "dest": int(n), "finao": per > 0}
+	if not best.is_empty():
+		var mem: Dictionary = r.g(i)["ia_mem"]
+		if _bersaglio_valido(r, i, int(best["dest"])):
+			mem["bersaglio"] = int(best["dest"])
 	return best
 
 static func razzo_pronto(r: Regole, i: int) -> bool:
@@ -985,8 +1168,7 @@ static func _operazione_economica(r: Regole, i: int, bers: int) -> Dictionary:
 	if in_leo and kit_completo(r, i, true):
 		var impossibile := bers < 0
 		if bers >= 0 and razzo != null:
-			var serve := carburante_necessario(r, i, bers)
-			impossibile = serve < 0 or serbatoi_per(r, i, serve) < 0
+			impossibile = serbatoi_minimi(r, i, bers) < 0
 		if (impossibile or int(p["aqua"]) >= 8) and not r.limite_accademico(i) and guadagno_mazzo(r, i, "thruster") > 0.4:
 			return {"t": "op_asta", "mazzo": "thruster", "offerta": 0}
 		# propulsori migliori già in mano: in orbita
@@ -998,6 +1180,9 @@ static func _operazione_economica(r: Regole, i: int, bers: int) -> Dictionary:
 	# B) kit completo contando la mano: un solo lancio con tutto il necessario
 	if in_leo and kit_completo(r, i):
 		var l := _lancio_utile(r, i, true)
+		if l.is_empty() and int(p["aqua"]) >= 3:
+			# non bastano gli Aqua per tutto: intanto in orbita quello che si può (meglio che aspettare anni)
+			l = _lancio_utile(r, i, false)
 		if not l.is_empty():
 			return l
 		return _fai_soldi(r, i)
