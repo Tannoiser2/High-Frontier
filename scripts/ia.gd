@@ -150,6 +150,20 @@ static func kit_completo(r: Regole, i: int, solo_orbita := false) -> bool:
 	var carte := kit(r, i) if not solo_orbita else _carte_disponibili(r, i)
 	return bool(piano(r, i, carte)["completo"])
 
+
+## consumo di crociera della configurazione che si costruirebbe con queste carte
+static func crociera_di(r: Regole, i: int, carte: Array) -> float:
+	var conf := configurazione(r, i, carte)
+	var secca := 0
+	for c in conf:
+		secca += Dati.massa(c)
+	secca = max(1, secca)
+	var cr := 99.0
+	for o in Navigazione.opzioni_spinta(r.s, i, conf, Dati.leo, Dati.aggiungi_massa(float(secca), 8), secca):
+		if int(o["netta"]) >= 1:
+			cr = min(cr, float(o["consumo"]))
+	return cr
+
 ## guadagno di prontezza comprando la prima carta di un mazzo (con i supporti in omaggio)
 static func guadagno_mazzo(r: Regole, i: int, m: String) -> float:
 	if r.s["mazzi"][m].is_empty():
@@ -173,6 +187,12 @@ static func guadagno_mazzo(r: Regole, i: int, m: String) -> float:
 		if not r.s["mazzi"][mz].is_empty():
 			nuovo.append({"c": r.s["mazzi"][mz][0], "l": "w", "o": "h" if mz == "radiator" else "l", "u": -1})
 	var g := prontezza(nuovo, ps) - p0
+	# un propulsore più efficiente vale molto (guida: conta soprattutto il consumo per accensione)
+	if m == "thruster" and g <= 0.01:
+		var c0 := crociera_di(r, i, base)
+		var c1 := crociera_di(r, i, nuovo)
+		if c1 < c0 - 0.01:
+			g += min(3.0, (c0 - c1) * 0.6)
 	# a parità, carte leggere
 	g -= Dati.massa({"c": id, "l": "w", "o": "l"}) * 0.05
 	return g
@@ -949,8 +969,17 @@ static func _operazione_economica(r: Regole, i: int, bers: int) -> Dictionary:
 	var in_leo: bool = razzo == null or int(razzo["pos"]) == Dati.leo
 	# A) kit già in orbita: si mettono da parte gli Aqua per il carburante
 	if in_leo and kit_completo(r, i, true):
-		if bers >= 0 and carburante_necessario(r, i, bers) > r.carburante(i):
-			return _fai_soldi(r, i)
+		var impossibile := bers < 0
+		if bers >= 0 and razzo != null:
+			var serve := carburante_necessario(r, i, bers)
+			impossibile = serve < 0 or serbatoi_per(r, i, serve) < 0
+		if (impossibile or int(p["aqua"]) >= 8) and not r.limite_accademico(i) and guadagno_mazzo(r, i, "thruster") > 0.4:
+			return {"t": "op_asta", "mazzo": "thruster", "offerta": 0}
+		# propulsori migliori già in mano: in orbita
+		if impossibile:
+			var l0 := _lancio_utile(r, i, false)
+			if not l0.is_empty():
+				return l0
 		return _fai_soldi(r, i)
 	# B) kit completo contando la mano: un solo lancio con tutto il necessario
 	if in_leo and kit_completo(r, i):

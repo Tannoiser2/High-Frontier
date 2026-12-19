@@ -978,6 +978,10 @@ func _op_prospezione(a: Dictionary) -> String:
 		s["turno"]["op"] = true
 		return ""
 	s["turno"]["op"] = true
+	if trova_carta(p, int(pf_sel["u"])).is_empty():
+		diario("  Il guasto ha messo fuori uso la piattaforma: niente prospezione.")
+		return ""
+	pl = pila(p, k)
 	var tipo: String = pf_sel["tipo"]
 	var tutti: Array = bersagli.duplicate()
 	if tipo == "buggy":
@@ -1122,10 +1126,26 @@ func _op_industria(a: Dictionary) -> String:
 		return "Servono un robonauta e una raffineria funzionanti (i radiatori non sono richiesti)."
 	if claim_cubi(p) >= MAX_CUBI:
 		return "Hai finito i cubi delle fabbriche."
+	var u_rob: int = int(pl["carte"][rob]["u"]) if rob >= 0 else -1
+	var u_raf: int = int(pl["carte"][raf]["u"])
 	if pl["glitch"] and not _tiro_guasto(p, k):
 		s["turno"]["op"] = true
 		return ""
 	s["turno"]["op"] = true
+	# il guasto può aver tolto carte: si ritrovano robonauta e raffineria
+	pl = pila(p, k)
+	if pl == null:
+		return ""
+	rob = -1
+	raf = -1
+	for j in pl["carte"].size():
+		if int(pl["carte"][j]["u"]) == u_rob:
+			rob = j
+		if int(pl["carte"][j]["u"]) == u_raf:
+			raf = j
+	if raf < 0 or (rob < 0 and not senza_robonauta):
+		diario("  Il guasto ha messo fuori uso robonauta o raffineria: niente fabbrica.")
+		return ""
 	# dismette robonauta, raffineria e le loro catene di supporto (senza radiatori)
 	var da_togliere := {}
 	for j in [rob, raf]:
