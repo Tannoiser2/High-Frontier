@@ -1,4 +1,5 @@
 extends SceneTree
+var NG := 3
 ## Diagnosi: a certi anni, in che stato è ogni giocatore del computer
 func stato(r: Regole, i: int) -> String:
 	var raz = r.pila(i, "razzo")
@@ -14,11 +15,12 @@ func stato(r: Regole, i: int) -> String:
 		return "kit completo in mano"
 	return "kit incompleto"
 func _init() -> void:
+	NG = int(OS.get_environment("NG")) if OS.get_environment("NG") != "" else 3
 	var conta := {}
 	var np := int(OS.get_cmdline_user_args()[0]) if OS.get_cmdline_user_args().size() > 0 else 5
 	for partita in np:
 		var gioc := []
-		for k in 3:
+		for k in NG:
 			gioc.append({"nome": "IA %d" % (k + 1), "ia": true})
 		var st := Regole.nuova_partita({"giocatori": gioc, "seme": 2000 + partita, "cicli": 3})
 		var r := Regole.new(st)
@@ -29,17 +31,17 @@ func _init() -> void:
 			var y := int(st["anno"])
 			if y in [12, 24, 36] and not visti.has(y):
 				visti[y] = true
-				for i in 3:
+				for i in NG:
 					var k := "%d: %s" % [y, stato(r, i)]
-					if y == 24 and stato(r, i) == "kit in orbita, non parte":
+					if y == 36 and stato(r, i) != "fabbrica":
 						var mem: Dictionary = r.g(i).get("ia_mem", {})
 						var b := int(mem.get("bersaglio", -1))
 						var raz = r.pila(i, "razzo")
-						var dett := "   aqua %d bers %s esclusi %d" % [r.g(i)["aqua"], Dati.nome_nodo(b) if b >= 0 else "-", mem.get("esclusi", []).size()]
+						var dett := "   " + stato(r, i) + " aqua %d bers %s esclusi %d" % [r.g(i)["aqua"], Dati.nome_nodo(b) if b >= 0 else "-", mem.get("esclusi", []).size()]
 						if raz != null:
-							dett += " razzo %d carte carb %d bag %.1f q %d prof %s" % [raz["carte"].size(), r.carburante(i), raz["bagnata"], IA.serbatoi_minimi(r, i, b) if b >= 0 else -9, str(IA.profilo_spinta(r, i))]
+							dett += " pos %s fermo %d razzo %d carte carb %d bag %.1f q %d prof %s" % [Dati.nome_nodo(int(raz["pos"])), int(mem.get("fermo", 0)), raz["carte"].size(), r.carburante(i), raz["bagnata"], IA.serbatoi_minimi(r, i, b) if b >= 0 else -9, str(IA.profilo_spinta(r, i))]
 						else:
-							dett += " nessun razzo; LEO " + str(r.pila(i, "leo")["carte"].size())
+							dett += " nessun razzo; LEO " + str(r.pila(i, "leo")["carte"].map(func(c): return Dati.nome_carta(c))) + " mano " + str(r.g(i)["mano"].size()) + " piano " + str(IA.piano(r, i, r.pila(i, "leo")["carte"]))
 						print(dett)
 						if raz != null and b >= 0:
 							for q in [5, 10, 15]:

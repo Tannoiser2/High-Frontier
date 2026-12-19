@@ -150,6 +150,7 @@ static func piano(r: Regole, i: int, carte: Array) -> Dictionary:
 	secca = max(1, secca)
 	var spinta := false
 	for o in Navigazione.opzioni_spinta(r.s, i, pila, Dati.leo, Dati.aggiungi_massa(float(secca), 8), secca):
+		# serve spinta per atterrare almeno sui siti piccoli (spinta netta oltre la taglia del sito)
 		if int(o["netta"]) >= 1:
 			spinta = true
 	return {"carte": conf, "completo": rob and raf and spinta}
@@ -176,10 +177,14 @@ static func crociera_di(r: Regole, i: int, carte: Array) -> float:
 static func guadagno_mazzo(r: Regole, i: int, m: String) -> float:
 	if r.s["mazzi"][m].is_empty():
 		return 0.0
+	return guadagno_carta(r, i, r.s["mazzi"][m][0])
+
+## quanto una carta (lato bianco) migliora il kit, con i bonus della guida strategica
+static func guadagno_carta(r: Regole, i: int, id: String) -> float:
+	var m := Dati.mazzo_di(id)
 	var base := kit(r, i)
 	var ps := r.powersat(i)
 	var p0 := prontezza(base, ps)
-	var id: String = r.s["mazzi"][m][0]
 	var nuovo := base.duplicate()
 	nuovo.append({"c": id, "l": "w", "o": "l", "u": -1})
 	var tipi := {}
@@ -201,6 +206,20 @@ static func guadagno_mazzo(r: Regole, i: int, m: String) -> float:
 		var c1 := crociera_di(r, i, nuovo)
 		if c1 < c0 - 0.01:
 			g += min(3.0, (c0 - c1) * 0.6)
+	# senza robonauta non si fa nulla (guida W2: il primo robonauta decide la strategia)
+	var n_rob := 0
+	var n_thr := 0
+	for c in base:
+		var mz := Dati.mazzo_di(c["c"])
+		if mz == "robonaut":
+			n_rob += 1
+		elif mz == "thruster":
+			n_thr += 1
+	if n_rob == 0:
+		if m == "robonaut":
+			g += 3.0
+		elif m == "thruster" and n_thr >= 1:
+			g = min(g, 0.5)
 	# a parità, carte leggere
 	g -= Dati.massa({"c": id, "l": "w", "o": "l"}) * 0.05
 	return g
@@ -370,6 +389,16 @@ static func scegli_azione(r: Regole, i: int) -> Dictionary:
 	if not p.has("ia_mem"):
 		p["ia_mem"] = {"bersaglio": -1}
 	var mem: Dictionary = p["ia_mem"]
+	# le mete scartate tornano buone dopo tre anni (il razzo, il carburante e la stagione cambiano)
+	var firma_c := str(_carte_disponibili(r, i).map(func(c): return int(c["u"])))
+	if firma_c != str(mem.get("esclusi_firma", "")):
+		# carte nuove in orbita o sul razzo: le mete scartate vanno rivalutate
+		mem["esclusi"] = []
+		mem["esclusi_firma"] = firma_c
+		mem["esclusi_anno"] = int(s["anno"])
+	elif int(mem.get("bersaglio", -1)) < 0 and int(s["anno"]) - int(mem.get("esclusi_anno", 0)) >= 4:
+		mem["esclusi"] = []
+		mem["esclusi_anno"] = int(s["anno"])
 	# 0) gloria e parate
 	var a := _gloria(r, i)
 	if not a.is_empty():
@@ -452,6 +481,13 @@ static func scegli_azione(r: Regole, i: int) -> Dictionary:
 				var prof_r := profilo_spinta(r, i)
 				if r.carburante(i) < int(ceil(float(prof_r["crociera"]))) and (r.pila(i, "av1") == null or r.pila(i, "av2") == null):
 					return {"t": "in_avamposto"}
+		elif raz != null and int(raz["pos"]) != Dati.leo and r.carburante(i) < int(ceil(float(profilo_spinta(r, i)["crociera"]))):
+			# a secco su un sito dove non ci si rifornisce: dopo quattro turni il razzo resta lì come avamposto
+			mem["fermo"] = int(mem.get("fermo", 0)) + 1
+			if int(mem["fermo"]) >= 4 and (r.pila(i, "av1") == null or r.pila(i, "av2") == null):
+				mem["fermo"] = 0
+				mem["bersaglio"] = -1
+				return {"t": "in_avamposto"}
 		elif raz != null and int(raz["pos"]) == Dati.leo and r.carburante(i) >= carburante_necessario(r, i, bers) and bool(piano(r, i, raz["carte"])["completo"]) and r.stagione() != "rosso":
 			# pronto a partire ma il bersaglio non si raggiunge: se ne sceglie un altro
 			mem["fermo_leo"] = int(mem.get("fermo_leo", 0)) + 1
@@ -1218,10 +1254,17 @@ static func _operazione_economica(r: Regole, i: int, bers: int) -> Dictionary:
 	# A) kit già in orbita: si mettono da parte gli Aqua per il carburante
 	if in_leo and kit_completo(r, i, true):
 		var impossibile := bers < 0
+		var q_b := 0
 		if bers >= 0 and razzo != null:
-			impossibile = serbatoi_minimi(r, i, bers) < 0
-		if (impossibile or int(p["aqua"]) >= 8) and not r.limite_accademico(i) and guadagno_mazzo(r, i, "thruster") > 0.4:
-			return {"t": "op_asta", "mazzo": "thruster", "offerta": 0}
+			q_b = serbatoi_minimi(r, i, bers)
+			impossibile = q_b < 0
+		# un propulsore migliore si cerca solo se il viaggio è impossibile o il carburante è già coperto
+		if (impossibile or int(p["aqua"]) >= q_b + 4) and not r.limite_accademico(i) and guadagno_mazzo(r, i, "thruster") > 0.4:
+			# con gli Aqua fermi si apre l'asta con un'offerta vera, così gli altri non la portano via a zero
+			var off := 0
+			if impossibile:
+				off = clamp(int(p["aqua"]) - 6, 0, 5)
+			return {"t": "op_asta", "mazzo": "thruster", "offerta": off}
 		# propulsori migliori già in mano: in orbita
 		if impossibile:
 			var l0 := _lancio_utile(r, i, false)
@@ -1328,16 +1371,17 @@ static func supporto_mancante(r: Regole, i: int) -> String:
 static func offerta(r: Regole, i: int) -> Dictionary:
 	var a: Dictionary = r.s["asta"]
 	var id: String = a["carta"]
-	var base := kit(r, i)
-	var ps := r.powersat(i)
-	var nuovo := base.duplicate()
-	nuovo.append({"c": id, "l": "w", "o": "l", "u": -1})
-	var g := prontezza(nuovo, ps) - prontezza(base, ps)
+	var g := guadagno_carta(r, i, id)
 	var massimo := 0
-	# con il kit completo gli Aqua servono per lancio e carburante: niente offerte
+	var aq := int(r.g(i)["aqua"])
+	# con il kit completo gli Aqua servono per lancio e carburante: offerte solo per guadagni grossi
 	var soglia := 2.0 if kit_completo(r, i) else 1.0
 	if g >= soglia:
-		massimo = min(int(r.g(i)["aqua"]) - 3, int(round(g)))
+		massimo = min(aq - 3, int(round(g)))
+		# Aqua in abbondanza (oltre il carburante tipico): si offre di più per le carte che servono davvero
+		var riserva := stima_serbatoi(r, i) + 8
+		if aq > riserva:
+			massimo = min(aq - riserva, int(round(g * 1.5)) + 1)
 	var minimo := r.minimo_asta(i)
 	if minimo <= massimo:
 		return {"t": "offerta", "valore": minimo}
