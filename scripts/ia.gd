@@ -407,6 +407,10 @@ static func scegli_azione(r: Regole, i: int) -> Dictionary:
 	a = _colonia(r, i)
 	if not a.is_empty():
 		return a
+	# 1b) parata: un umano con la Gloria a bordo torna in LEO a missione finita (vale 2-6 PV invece di 1)
+	a = _ritorno_gloria(r, i)
+	if not a.is_empty():
+		return a
 	# 2) bersaglio
 	if int(mem["bersaglio"]) < 0 or not _bersaglio_valido(r, i, int(mem["bersaglio"])):
 		mem["bersaglio"] = scegli_bersaglio(r, i)
@@ -679,6 +683,55 @@ static func _scegli_bersaglio(r: Regole, i: int, largo: float) -> int:
 			bv = score
 			best = n
 	return best
+
+## il razzo porta una Gloria e qui non c'è più nulla da fare: rotta verso la LEO per la parata
+static func _ritorno_gloria(r: Regole, i: int) -> Dictionary:
+	var t: Dictionary = r.s["turno"]
+	var mem: Dictionary = r.g(i)["ia_mem"]
+	var rz = r.pila(i, "razzo")
+	if rz == null or t["mosso"] or int(rz["pos"]) == Dati.leo:
+		mem["ritorno"] = false
+		return {}
+	# solo per Glorie che valgono almeno 3 (la parata costa anni di viaggio e la colonia dell'umano)
+	var porta := false
+	for c in rz["carte"]:
+		if c.get("crew", false) and int(c.get("g", -1)) >= 0 and Dati.GLORIA_ALTA[int(c["g"])] >= 3:
+			porta = true
+	var n0 := int(rz["pos"])
+	if porta and Dati.nodi[n0].has("sito"):
+		var st0 := r.sito_info(n0)
+		if st0["fab"] and int(st0["claim"]) == i and not st0["col"]:
+			porta = false   # l'umano serve per la colonia
+	if not porta or int(mem.get("ritorno_fallito", 0)) >= 4:
+		return {}
+	var n := int(rz["pos"])
+	if not bool(mem.get("ritorno", false)):
+		# prima le operazioni utili sul posto (prospezione, industria)
+		if Dati.nodi[n].has("sito"):
+			var st := r.sito_info(n)
+			if not t["op"]:
+				if int(st["claim"]) < 0 and not st["bust"]:
+					for pf in r.piattaforme(i, "razzo"):
+						if n in r.siti_prospettabili(i, "razzo", pf):
+							return {}
+				elif int(st["claim"]) == i and not st["fab"] and r.applica_prova({"t": "op_industria", "pila": "razzo"}):
+					return {}
+			elif int(st["claim"]) == i and not st["fab"]:
+				return {}
+		mem["ritorno"] = true
+	var sim := simula_viaggio(r, i, Dati.leo, 0, 10)
+	if sim["ok"] and not sim["prima"].is_empty():
+		mem["ritorno_fallito"] = 0
+		return sim["prima"]
+	# carburante insufficiente: ci si rifornisce (operazioni dopo il movimento) e si riprova
+	if int(mem.get("ritorno_anno", -1)) != int(r.s["anno"]):
+		mem["ritorno_anno"] = int(r.s["anno"])
+		mem["ritorno_fallito"] = int(mem.get("ritorno_fallito", 0)) + 1
+	if int(mem["ritorno_fallito"]) >= 4:
+		mem["ritorno"] = false
+		return {}
+	t["mosso"] = true   # si resta qui a fare rifornimento
+	return {}
 
 static func _gloria(r: Regole, i: int) -> Dictionary:
 	var pl = r.pila(i, "razzo")

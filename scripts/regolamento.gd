@@ -183,7 +183,7 @@ Hai al massimo 9 dischi claim. La Luna richiede il permesso del primo giocatore 
 
 [b]Salto di claim[/b] (Claim Jump): con un tuo umano presente sostituisci il claim di un avversario (senza sua fabbrica e senza suoi umani presenti). È un reato.
 
-[b]Carica una Gloria[/b]: un tuo equipaggio su un sito mai visitato prima da umani raccoglie la Gloria della zona (se ancora disponibile). Riportandola in LEO (o a una tua colonia) ottiene la [b]parata trionfale[/b] e i suoi PV.
+[b]Carica una Gloria[/b]: un tuo equipaggio su un sito mai visitato prima da umani raccoglie la Gloria della zona (se ancora disponibile). Riportandola in LEO ottiene la [b]parata trionfale[/b] e i suoi PV.
 
 [b]Scarta[/b]: rimetti carte in fondo ai mazzi (dalla mano o dalle pile). [b]Ripara[/b]: un umano presente toglie un guasto. [b]Marziano[/b]: l'equipaggio si sposta lungo una strada per buggy con un buggy operativo."""],
 
@@ -222,7 +222,7 @@ La difesa migliore dei tuoi siti più preziosi è tenerci un umano o fondarci un
 
 ["Glorie ed Eroismi", """Ogni zona del sistema solare ha un segnalino [b]Gloria[/b]. Il primo equipaggio umano che visita un sito mai visitato da umani in quella zona può caricare la Gloria (azione gratuita). Ogni equipaggio porta una sola Gloria alla volta.
 
-Quando l'equipaggio torna in LEO (o raggiunge una tua colonia) con la Gloria, ottiene la [b]parata trionfale[/b]: la Gloria va sulla tua plancia e vale i PV del lato alto (Mercurio 3, Venere 2, Terra 2, Marte 2, Cerere 2, Giove 3, Saturno 4, Urano 5, Nettuno 6). Se l'equipaggio muore, la Gloria torna dove era.
+Quando l'equipaggio torna in LEO con la Gloria, ottiene la [b]parata trionfale[/b]: la Gloria va sulla tua plancia e vale i PV del lato alto (Mercurio 3, Venere 2, Terra 2, Marte 2, Cerere 2, Giove 3, Saturno 4, Urano 5, Nettuno 6). Se l'equipaggio viene dismesso (morte o colonia) mentre la porta, è una [b]tragedia[/b]: la Gloria va comunque sulla tua plancia, ma sul lato basso (1 PV). Una Gloria ancora a bordo a fine partita vale anch'essa 1 PV.
 
 Con 3 o più giocatori si usano anche i quattro segnalini [b]Eroismo[/b] (2 PV ciascuno), assegnati per imprese particolari (sopravvivere a un evento, salvare vite, aiutare altri, il primo novellino).
 
@@ -233,7 +233,7 @@ Con 3 o più giocatori si usano anche i quattro segnalini [b]Eroismo[/b] (2 PV c
 – [b]1 PV per ogni gettone[/b] sulla mappa: claim, fabbrica, colonia, razzo;
 – [b]bonus delle fabbriche[/b]: per ogni fabbrica, il valore attuale della traccia di sfruttamento del suo tipo spettrale (8 se è ancora la prima, poi 5, poi 4);
 – [b]bonus delle colonie[/b]: +1 su un sito di astrobiologia, +2 su un sito con oceano sotterraneo;
-– [b]Glorie[/b] caricate e portate in parata;
+– [b]Glorie[/b]: lato alto se portate in parata, 1 PV se ancora a bordo o dopo una tragedia;
 – [b]Eroismi[/b]: 2 PV ciascuno.
 
 A parità vince chi ha più Aqua.

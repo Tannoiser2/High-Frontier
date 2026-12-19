@@ -1866,6 +1866,14 @@ func punteggio(i: int) -> Dictionary:
 	var glorie := 0
 	for gl in g(i)["glorie"]:
 		glorie += int(gl["v"])
+	# una Gloria ancora a bordo di un umano vale il lato basso (1 PV)
+	for k in PILE:
+		var pl = pila(i, k)
+		if pl == null:
+			continue
+		for c in pl["carte"]:
+			if c.get("crew", false) and int(c.get("g", -1)) >= 0:
+				glorie += 1
 	var eroi: int = 2 * g(i)["eroi"].size()
 	var tot: int = gettoni + bonus_fab + bonus_col + glorie + eroi
 	return {"totale": tot, "gettoni": gettoni, "claim": claim, "fabbriche": fab, "colonie": col, "razzo": razzo,
