@@ -1673,7 +1673,24 @@ func contesto_movimento(p: int) -> Dictionary:
 	var si := sito_info(pos)
 	return {"stagione": stagione(), "fabbriche": fabbriche,
 		"fabbrica_partenza": si["fab"] and (int(si["claim"]) == p or puo_reato(p, pos)),
-		"fabbrica_sicura": si["col"] or powersat(p)}
+		"fabbrica_sicura": si["col"] or powersat(p),
+		"ft_sito": ft_sul_sito(p, pos), "costo_razzoplano": costo_razzoplano(p)}
+
+## serbatoi d'acqua del giocatore fermi sul sito (negli avamposti), utilizzabili per il razzoplano
+func ft_sul_sito(p: int, n: int) -> int:
+	var tot := 0
+	for k in ["av1", "av2"]:
+		var av = pila(p, k)
+		if av != null and int(av["pos"]) == n:
+			tot += int(av.get("ft", 0))
+	return tot
+
+## costo del decollo con razzoplano ad acetilene: il doppio della massa bagnata iniziale del razzo
+func costo_razzoplano(p: int) -> int:
+	var pl = pila(p, "razzo")
+	if pl == null:
+		return 9999
+	return 2 * int(ceil(float(pl["bagnata"])))
 
 func destinazioni(p: int, oi: int, verso := {}) -> Dictionary:
 	var pl = pila(p, "razzo")
@@ -1720,9 +1737,23 @@ func _muovi(a: Dictionary) -> String:
 	s["turno"]["mosso"] = true
 	var finao: bool = a.get("finao", false)
 	var partenza: int = int(pl["pos"])
+	var decollo: String = info.get("decollo", "")
+	var sicura: bool = contesto_movimento(p)["fabbrica_sicura"]
+	var da_pagare := costo_razzoplano(p)   # massa bagnata iniziale, prima della postcombustione
 	# postcombustione
 	if o["post"]:
 		pl["bagnata"] = Dati.scendi(float(pl["bagnata"]), int(o["post_costo"]))
+	if decollo == "razzoplano":
+		var pagati := da_pagare
+		for k in ["av1", "av2"]:
+			var av = pila(p, k)
+			if av != null and int(av["pos"]) == partenza and da_pagare > 0:
+				var q: int = min(int(av.get("ft", 0)), da_pagare)
+				av["ft"] = int(av["ft"]) - q
+				da_pagare -= q
+				if av["carte"].is_empty() and int(av["ft"]) == 0:
+					g(p)["pile"].erase(k)
+		diario("%s decolla con i razzoplani ad acetilene della fabbrica: %d serbatoi d'acqua spesi sul posto." % [g(p)["nome"], pagati])
 	var bag0 := float(pl["bagnata"])
 	diario("%s accende %s (spinta netta %d, consumo %s) e parte da %s." % [g(p)["nome"], o["testo"], o["netta"], _testo_cons(o["consumo"]), Dati.nome_nodo(partenza)])
 	var perc: Array = info["percorso"]
@@ -1734,7 +1765,7 @@ func _muovi(a: Dictionary) -> String:
 		finito_a = n
 		pl["pos"] = n
 		eventi.append({"k": "passo", "p": p, "n": n})
-		if idx == 1 and info["via"] in ["decollo assistito"] and not contesto_movimento(p)["fabbrica_sicura"]:
+		if idx == 1 and decollo in ["assistito", "razzoplano"] and not sicura:
 			if not _pericolo(p, "razzo", finao, "decollo assistito dalla fabbrica"):
 				vivo = false
 				break
@@ -1764,7 +1795,7 @@ func _muovi(a: Dictionary) -> String:
 			if not sicuro and not _pericolo(p, "razzo", finao, "aerofrenata"):
 				vivo = false
 				break
-		elif nd.has("hz") and not (idx == 1 and info["via"] == "decollo assistito"):
+		elif nd.has("hz") and not (idx == 1 and decollo in ["assistito", "razzoplano"]):
 			if not _pericolo(p, "razzo", finao, "pericolo di schianto"):
 				vivo = false
 				break

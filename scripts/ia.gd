@@ -260,7 +260,22 @@ static func inutili(r: Regole, i: int) -> Array:
 ## consumo), poi avanza la stagione del ciclo solare. Si ferma all'arrivo, se il razzo è perso o bloccato.
 ## serbatoi: acqua da caricare in LEO prima di partire (pagata con Aqua di prova).
 ## Ritorna {ok, turni, carb_usato, carb_rimasto, prima: prima mossa}.
+static var prof_sim := {}
+static var conta_sim := 0
+static var tempo_sim := 0
 static func simula_viaggio(r: Regole, i: int, bers: int, serbatoi := 0, max_turni := 10) -> Dictionary:
+	var t0 := Time.get_ticks_usec()
+	var es := _simula_viaggio(r, i, bers, serbatoi, max_turni)
+	conta_sim += 1
+	tempo_sim += Time.get_ticks_usec() - t0
+	if OS.has_environment("PROF"):
+		var st := get_stack()
+		var k := "%s:%d ok=%s" % [st[1]["function"], st[1]["line"], es["ok"]] if st.size() > 1 else "?"
+		var v: Array = prof_sim.get(k, [0, 0])
+		prof_sim[k] = [v[0] + 1, v[1] + Time.get_ticks_usec() - t0]
+	return es
+
+static func _simula_viaggio(r: Regole, i: int, bers: int, serbatoi := 0, max_turni := 10) -> Dictionary:
 	var c := Regole.new(r.s.duplicate(true))
 	c.s["corrente"] = i
 	c.s["fase"] = "turno"
@@ -325,15 +340,73 @@ static func firma_razzo(r: Regole, i: int) -> String:
 	u.sort()
 	return "%d|%s|%s|%.1f" % [int(raz["pos"]), str(u), r.stagione(), float(raz["bagnata"])]
 
+## il razzo assemblato in LEO ci arriva davvero, a serbatoi pieni? (un viaggio simulato, ricordato per configurazione)
+static func fattibile(r: Regole, i: int, bers: int) -> bool:
+	var raz = r.pila(i, "razzo")
+	if raz == null or int(raz["pos"]) != Dati.leo:
+		return false
+	var mem: Dictionary = r.g(i)["ia_mem"]
+	var uu := []
+	for c in raz["carte"]:
+		uu.append(int(c["u"]))
+	uu.sort()
+	var firma := "%s|%.1f|%s" % [str(uu), float(raz["bagnata"]), r.stagione()]
+	if str(mem.get("fatt_firma", "")) != firma:
+		mem["fatt_firma"] = firma
+		mem["fatt"] = {}
+	var fatt: Dictionary = mem["fatt"]
+	var kk := str(bers)
+	if fatt.has(kk):
+		return bool(fatt[kk])
+	# a serbatoi pieni il razzo pesa di più e spinge meno: si usa la ricerca dei serbatoi minimi
+	var ok: bool = serbatoi_minimi(r, i, bers) >= 0
+	fatt[kk] = ok
+	return ok
+
+## la meta migliore fra quelle che il razzo assemblato raggiunge davvero (-1 se nessuna)
+static func scegli_fattibile(r: Regole, i: int, preferita := -1) -> int:
+	if preferita >= 0 and _bersaglio_valido(r, i, preferita) and fattibile(r, i, preferita):
+		return preferita
+	var provati := {}
+	var quanti := 0
+	for largo in [1.0, 1.6]:
+		var lista := []
+		_scegli_bersaglio(r, i, largo, lista)
+		lista.sort_custom(func(x, y): return x[0] > y[0])
+		for e in lista:
+			var n: int = int(e[1])
+			if provati.has(n):
+				continue
+			provati[n] = true
+			# le mete già verificate per questa configurazione non costano nulla: il limite vale per le nuove,
+			# così di turno in turno si esplora tutta la lista senza bloccare il gioco
+			var mem: Dictionary = r.g(i)["ia_mem"]
+			if not mem.get("fatt", {}).has(str(n)):
+				quanti += 1
+			if fattibile(r, i, n):
+				return n
+			if quanti >= 6:
+				return -1
+	return -1
+
 ## serbatoi minimi da caricare in LEO perché il viaggio riesca davvero (-1 se nemmeno col pieno)
 static func serbatoi_minimi(r: Regole, i: int, bers: int) -> int:
 	var raz = r.pila(i, "razzo")
 	if raz == null:
 		return -1
 	var mem: Dictionary = r.g(i)["ia_mem"]
-	var chiave := "%s|%d|%d" % [firma_razzo(r, i), bers, r.carburante(i)]
-	if mem.get("piano_chiave", "") == chiave:
-		return int(mem.get("piano_q", -1))
+	var uu := []
+	for c in raz["carte"]:
+		uu.append(int(c["u"]))
+	uu.sort()
+	var base := str(uu)
+	if str(mem.get("sm_base", "")) != base or mem.get("sm", {}).size() > 80:
+		mem["sm_base"] = base
+		mem["sm"] = {}
+	var sm: Dictionary = mem["sm"]
+	var chiave := "%d|%.1f|%d|%d|%s" % [int(raz["pos"]), float(raz["bagnata"]), bers, r.carburante(i), r.stagione()]
+	if sm.has(chiave):
+		return int(sm[chiave])
 	var q := -1
 	# il viaggio riesce già con il carburante a bordo?
 	if r.carburante(i) > 0 and simula_viaggio(r, i, bers, 0, 10)["ok"]:
@@ -374,8 +447,7 @@ static func serbatoi_minimi(r: Regole, i: int, bers: int) -> int:
 		if ok_q > 0:
 			q = ok_q + 1   # un serbatoio di margine per i dadi
 			q = min(q, spazio)
-	mem["piano_chiave"] = chiave
-	mem["piano_q"] = q
+	sm[chiave] = q
 	return q
 
 ## ---------------------------------------------------------------- scelta dell'azione
@@ -405,10 +477,6 @@ static func scegli_azione(r: Regole, i: int) -> Dictionary:
 		return a
 	# 1) colonia (fine partita o se ho un umano su una mia fabbrica)
 	a = _colonia(r, i)
-	if not a.is_empty():
-		return a
-	# 1b) parata: un umano con la Gloria a bordo torna in LEO a missione finita (vale 2-6 PV invece di 1)
-	a = _ritorno_gloria(r, i)
 	if not a.is_empty():
 		return a
 	# 2) bersaglio
@@ -448,14 +516,11 @@ static func scegli_azione(r: Regole, i: int) -> Dictionary:
 					prendi.append(int(c["u"]))
 			if not prendi.is_empty():
 				return {"t": "trasferisci", "da": k, "a": "razzo", "carte": prendi, "ft": 0}
-	# razzo fermo su un sito senza più robonauta/raffineria (missione finita): diventa avamposto, nuova missione dalla Terra
-	if rz != null and int(rz["pos"]) != Dati.leo and Dati.nodi[int(rz["pos"])].has("sito"):
-		if not bool(piano(r, i, rz["carte"])["completo"]) and t["op"]:
-			mem["dopo_fab"] = int(mem.get("dopo_fab", 0)) + 1
-			if int(mem["dopo_fab"]) >= 2 and (r.pila(i, "av1") == null or r.pila(i, "av2") == null):
-				mem["dopo_fab"] = 0
-				mem["bersaglio"] = -1
-				return {"t": "in_avamposto"}
+	# 3d) missione finita (fabbrica fatta, niente più robonauta/raffineria a bordo): il razzo torna in LEO
+	# con il suo propulsore, fa la parata se porta una Gloria e riparte con il kit nuovo
+	a = _rientro(r, i)
+	if not a.is_empty():
+		return a
 	# 4) assemblaggio del razzo in LEO
 	if not t["mosso"]:
 		a = _assembla(r, i, bers)
@@ -599,7 +664,7 @@ static func scegli_bersaglio(r: Regole, i: int) -> int:
 		n = _scegli_bersaglio(r, i, 1.6)
 	return n
 
-static func _scegli_bersaglio(r: Regole, i: int, largo: float) -> int:
+static func _scegli_bersaglio(r: Regole, i: int, largo: float, lista = null) -> int:
 	# ISRU dei robonauti che funzionano davvero (con i supporti posseduti)
 	var isru := 9
 	var ha_buggy := false
@@ -679,58 +744,93 @@ static func _scegli_bersaglio(r: Regole, i: int, largo: float) -> int:
 		if idr > isru:
 			v += 0.6 * (idr - isru)
 		var score := v / (1.0 + b * 0.9 + turni * 0.5)
+		if lista != null:
+			lista.append([score, n])
 		if score > bv:
 			bv = score
 			best = n
 	return best
 
-## il razzo porta una Gloria e qui non c'è più nulla da fare: rotta verso la LEO per la parata
-static func _ritorno_gloria(r: Regole, i: int) -> Dictionary:
+## Missione finita: si torna in LEO riusando il propulsore (rifornimento gratuito alla fabbrica).
+## Se il razzo non può muoversi resta sul posto come avamposto e si riparte da zero dalla Terra.
+static func _rientro(r: Regole, i: int) -> Dictionary:
 	var t: Dictionary = r.s["turno"]
 	var mem: Dictionary = r.g(i)["ia_mem"]
 	var rz = r.pila(i, "razzo")
-	if rz == null or t["mosso"] or int(rz["pos"]) == Dati.leo:
-		mem["ritorno"] = false
-		return {}
-	# solo per Glorie che valgono almeno 3 (la parata costa anni di viaggio e la colonia dell'umano)
-	var porta := false
-	for c in rz["carte"]:
-		if c.get("crew", false) and int(c.get("g", -1)) >= 0 and Dati.GLORIA_ALTA[int(c["g"])] >= 3:
-			porta = true
-	var n0 := int(rz["pos"])
-	if porta and Dati.nodi[n0].has("sito"):
-		var st0 := r.sito_info(n0)
-		if st0["fab"] and int(st0["claim"]) == i and not st0["col"]:
-			porta = false   # l'umano serve per la colonia
-	if not porta or int(mem.get("ritorno_fallito", 0)) >= 4:
+	if rz == null or int(rz["pos"]) == Dati.leo:
+		mem["rientro"] = false
+		mem["rientro_fallito"] = 0
+		mem["rientro_rinuncia"] = false
 		return {}
 	var n := int(rz["pos"])
-	if not bool(mem.get("ritorno", false)):
-		# prima le operazioni utili sul posto (prospezione, industria)
-		if Dati.nodi[n].has("sito"):
-			var st := r.sito_info(n)
-			if not t["op"]:
-				if int(st["claim"]) < 0 and not st["bust"]:
-					for pf in r.piattaforme(i, "razzo"):
-						if n in r.siti_prospettabili(i, "razzo", pf):
-							return {}
-				elif int(st["claim"]) == i and not st["fab"] and r.applica_prova({"t": "op_industria", "pila": "razzo"}):
+	if not bool(mem.get("rientro", false)):
+		if bool(mem.get("rientro_rinuncia", false)):
+			return {}
+		if not Dati.nodi[n].has("sito") or bool(piano(r, i, rz["carte"])["completo"]):
+			return {}
+		var st := r.sito_info(n)
+		# qui c'è ancora da fare: un mio claim da industrializzare, o un sito da prospettare
+		if int(st["claim"]) == i and not st["fab"] and not t["op"] and r.applica_prova({"t": "op_industria", "pila": "razzo"}):
+			return {}
+		if int(st["claim"]) < 0 and not st["bust"] and not t["op"]:
+			for pf in r.piattaforme(i, "razzo"):
+				if n in r.siti_prospettabili(i, "razzo", pf):
 					return {}
-			elif int(st["claim"]) == i and not st["fab"]:
-				return {}
-		mem["ritorno"] = true
+		mem["rientro"] = true
+		mem["rientro_fallito"] = 0
+		mem["bersaglio"] = -1
+	if t["mosso"]:
+		return {}
+	var libero: bool = r.pila(i, "av1") == null or r.pila(i, "av2") == null
+	if int(profilo_spinta(r, i)["max"]) < 1:
+		mem["rientro"] = false
+		return {"t": "in_avamposto"} if libero else {}
+	# alla propria fabbrica: pieno gratuito e, sui siti con atmosfera, serbatoi sul posto per il razzoplano
+	if Dati.nodi[n].has("sito"):
+		var st2 := r.sito_info(n)
+		if st2["fab"] and int(st2["claim"]) == i:
+			var prof := profilo_spinta(r, i)
+			var lontano: float = float(Navigazione.distanze_verso(Dati.leo).get(n, 6.0))
+			var serve: int = int(ceil((lontano + 1.0) * float(prof["crociera"]))) + 1
+			var rif := {}
+			if r.carburante(i) < serve and float(rz["bagnata"]) < 31.0:
+				rif = {"t": "op_rifornimento", "pila": "razzo", "tipo": "fabbrica", "dest": "razzo", "carburante": true}
+			elif bool(Dati.nodi[n]["sito"].get("atm", false)) and int(prof["max"]) <= int(Dati.nodi[n]["sito"]["sz"]) and r.ft_sul_sito(i, n) < r.costo_razzoplano(i):
+				var chiave := ""
+				for k in ["av1", "av2"]:
+					var av = r.pila(i, k)
+					if av != null and int(av["pos"]) == n:
+						chiave = k
+				if chiave == "":
+					for k in ["av1", "av2"]:
+						if r.pila(i, k) == null:
+							chiave = k
+							break
+				if chiave != "":
+					rif = {"t": "op_rifornimento", "pila": "razzo", "tipo": "fabbrica", "dest": chiave, "carburante": false}
+			if not rif.is_empty():
+				if t["op"]:
+					t["mosso"] = true   # si continua al prossimo turno
+					return {}
+				if r.applica_prova(rif):
+					return rif
 	var sim := simula_viaggio(r, i, Dati.leo, 0, 10)
 	if sim["ok"] and not sim["prima"].is_empty():
-		mem["ritorno_fallito"] = 0
 		return sim["prima"]
-	# carburante insufficiente: ci si rifornisce (operazioni dopo il movimento) e si riprova
-	if int(mem.get("ritorno_anno", -1)) != int(r.s["anno"]):
-		mem["ritorno_anno"] = int(r.s["anno"])
-		mem["ritorno_fallito"] = int(mem.get("ritorno_fallito", 0)) + 1
-	if int(mem["ritorno_fallito"]) >= 4:
-		mem["ritorno"] = false
-		return {}
-	t["mosso"] = true   # si resta qui a fare rifornimento
+	if int(mem.get("rientro_anno", -1)) != int(r.s["anno"]):
+		mem["rientro_anno"] = int(r.s["anno"])
+		mem["rientro_fallito"] = int(mem.get("rientro_fallito", 0)) + 1
+	if int(mem["rientro_fallito"]) >= 3:
+		mem["rientro"] = false
+		mem["rientro_fallito"] = 0
+		mem["rientro_rinuncia"] = true
+		# prima l'eventuale colonia (l'equipaggio torna in LEO), poi il razzo resta come avamposto
+		var col := _colonia(r, i)
+		if not col.is_empty():
+			return col
+		if libero:
+			return {"t": "in_avamposto"}
+	t["mosso"] = true
 	return {}
 
 static func _gloria(r: Regole, i: int) -> Dictionary:
@@ -758,10 +858,32 @@ static func _colonia(r: Regole, i: int) -> Dictionary:
 		if st["fab"] and int(st["claim"]) == i and not st["col"]:
 			for c in pl["carte"]:
 				if c.get("crew", false):
-					var anni_rimasti := int(r.s["dischi"]) * 12 - int(r.s["sole"])
-					var si: Dictionary = Dati.nodi[n]["sito"]
-					if anni_rimasti < 14 or si.get("sub", false) or si.get("astro", false):
-						return {"t": "colonia", "carta": c["u"]}
+					# la colonia è un'azione gratuita e l'equipaggio torna subito in LEO: si fonda appena possibile.
+					# Unica eccezione: una Gloria di valore (3 o più) da portare prima in parata
+					if int(c.get("g", -1)) >= 0 and Dati.GLORIA_ALTA[int(c["g"])] >= 3 and k == "razzo":
+						continue
+					# se il razzo vola solo grazie all'equipaggio, prima si prova a riportarlo a casa intero
+					# (propulsore salvo e parata); la colonia si fonda se il rientro non riesce
+					if k == "razzo" and not bool(r.g(i)["ia_mem"].get("rientro_rinuncia", false)):
+						var senza := []
+						var massa_s := 0
+						for x in pl["carte"]:
+							if x != c:
+								senza.append(x)
+								massa_s += Dati.massa(x)
+						var vola_senza := false
+						if not senza.is_empty():
+							for o in Navigazione.opzioni_spinta(r.s, i, senza, n, float(pl["bagnata"]), max(1, massa_s)):
+								if int(o["netta"]) >= 1:
+									vola_senza = true
+						if not vola_senza and senza.size() >= 1 and int(profilo_spinta(r, i)["max"]) >= 1:
+							var utile := false
+							for x in senza:
+								if Dati.mazzo_di(x["c"]) == "thruster":
+									utile = true
+							if utile and Dati.GLORIA_ALTA[int(Dati.nodi[n]["z"])] >= 3 and int(c.get("g", -1)) >= 0:
+								continue
+					return {"t": "colonia", "carta": c["u"]}
 	return {}
 
 ## operazioni possibili nel luogo dove si trova una pila
@@ -816,18 +938,13 @@ static func _operazione_sul_posto(r: Regole, i: int) -> Dictionary:
 	for n in r.fabbriche_di(i):
 		var sp: String = Dati.nodi[n]["sito"]["sp"]
 		var rz_f = r.pila(i, "razzo")
+		if bool(r.g(i)["ia_mem"].get("rientro", false)):
+			break   # si torna a casa: ogni carta in più pesa sul decollo
 		for id in ordine_mano:
 			if Dati.carte[id]["b"].get("spec", "") == sp and rz_f != null and int(rz_f["pos"]) == n and Dati.carte[id]["mazzo"] in ["robonaut", "refinery", "thruster"]:
 				return {"t": "op_produzione", "id": id, "sito": n, "o": "l", "pila": "razzo"}
-		for id in ordine_mano:
-			if Dati.carte[id]["b"].get("spec", "") == sp:
-				var liberi := 0
-				for k in ["av1", "av2"]:
-					var q = r.pila(i, k)
-					if q == null or int(q["pos"]) == n:
-						liberi += 1
-				if liberi > 0:
-					return {"t": "op_produzione", "id": id, "sito": n, "o": "l"}
+		# produrre per vendere non conviene: quattro operazioni per 5 Aqua, mentre la carta bianca
+		# si vende subito per 3. Meglio usare le operazioni per la missione successiva.
 	# rifornimento alla fabbrica per poter consegnare
 	for k in ["av1", "av2"]:
 		var pl = r.pila(i, k)
@@ -988,17 +1105,16 @@ static func _assembla(r: Regole, i: int, bers: int) -> Dictionary:
 		return {"t": "trasferisci", "da": "razzo", "a": "leo", "carte": via, "ft": 0}
 	# carburante: quanto ne serve lo dice il pianificatore (viaggio simulato turno per turno)
 	var mem: Dictionary = r.g(i)["ia_mem"]
+	# la meta deve essere raggiungibile davvero (viaggio simulato a serbatoi pieni): fra le candidate
+	# in ordine di valore si prende la prima che il razzo raggiunge
+	var bers_f := scegli_fattibile(r, i, bers)
+	if bers_f < 0:
+		mem["bersaglio"] = -1
+		mem["nessuna_meta"] = firma_razzo(r, i)
+		return {}
+	bers = bers_f
+	mem["bersaglio"] = bers
 	var q := serbatoi_minimi(r, i, bers)
-	var tentativi := 0
-	while q < 0 and tentativi < 3:
-		# il pianificatore dice che non ci si arriva: si prova il prossimo bersaglio
-		tentativi += 1
-		mem["esclusi"] = mem.get("esclusi", []) + [bers]
-		bers = scegli_bersaglio(r, i)
-		mem["bersaglio"] = bers
-		if bers < 0:
-			return {}
-		q = serbatoi_minimi(r, i, bers)
 	if q < 0:
 		mem["bersaglio"] = -1
 		return {}
@@ -1303,12 +1419,15 @@ static func _lancio_utile(r: Regole, i: int, tutto: bool) -> Dictionary:
 static func _operazione_economica(r: Regole, i: int, bers: int) -> Dictionary:
 	var p := r.g(i)
 	var razzo = r.pila(i, "razzo")
-	var in_leo: bool = razzo == null or int(razzo["pos"]) == Dati.leo
+	var rientra: bool = bool(p.get("ia_mem", {}).get("rientro", false))
+	var in_leo: bool = razzo == null or int(razzo["pos"]) == Dati.leo or rientra
 	# A) kit già in orbita: si mettono da parte gli Aqua per il carburante
 	if in_leo and kit_completo(r, i, true):
 		var impossibile := bers < 0
 		var q_b := 0
-		if bers >= 0 and razzo != null:
+		if rientra:
+			impossibile = false
+		elif bers >= 0 and razzo != null:
 			q_b = serbatoi_minimi(r, i, bers)
 			impossibile = q_b < 0
 		# un propulsore migliore si cerca solo se il viaggio è impossibile o il carburante è già coperto

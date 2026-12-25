@@ -224,7 +224,7 @@ static func destinazioni(stato: Dictionary, p: int, partenza: int, opz: Dictiona
 	var dist := {}
 	var heap := []   # [costo_tuple, stato]
 	var s0 := {"n": partenza, "dir": "", "da": -1, "acc": 0, "bonus": 0, "pir": int(opz["ballerine"]), "carb": 0.0,
-		"per": 0, "obe": false, "fasce": [], "prec": null, "via": "", "lungh": 0}
+		"per": 0, "obe": false, "fasce": [], "prec": null, "via": "", "lungh": 0, "decollo": ""}
 	_spingi(heap, s0)
 	var sito_partenza = Dati.sito(partenza)
 	var estratti := 0
@@ -279,8 +279,17 @@ static func destinazioni(stato: Dictionary, p: int, partenza: int, opz: Dictiona
 					continue
 				if N > sz:
 					ns["via"] = "decollo"
+					ns["decollo"] = "motore"
 				elif ctx.get("fabbrica_partenza", false) and not (md["t"] == "burn" and md.get("ld", 0) > 0):
 					ns["via"] = "decollo assistito"
+					ns["decollo"] = "assistito"
+					if not ctx.get("fabbrica_sicura", false):
+						ns["per"] = st["per"] + 1
+				elif ctx.get("fabbrica_partenza", false) and sito_partenza.get("atm", false) and int(ctx.get("ft_sito", 0)) >= int(ctx.get("costo_razzoplano", 9999)):
+					# razzoplano ad acetilene (H6c): decollo assistito attraverso le caselle lander di un sito
+					# con atmosfera, pagando in serbatoi sul posto il doppio della massa bagnata iniziale
+					ns["via"] = "decollo con razzoplano"
+					ns["decollo"] = "razzoplano"
 					if not ctx.get("fabbrica_sicura", false):
 						ns["per"] = st["per"] + 1
 				else:
@@ -314,7 +323,7 @@ static func destinazioni(stato: Dictionary, p: int, partenza: int, opz: Dictiona
 				ns["fasce"].append(m)
 				ns["bonus"] = ns["bonus"] + 1
 			if md.has("hz"):
-				if not (ns["via"] == "decollo assistito" and n == partenza):
+				if not (ns["decollo"] in ["assistito", "razzoplano"] and n == partenza):
 					ns["per"] = ns["per"] + 1
 			ns["dir"] = ad["lb"] if (md["t"] == "hohmann" and ad["lb"] != "0") else ""
 			# atterraggio su un sito
@@ -360,7 +369,8 @@ static func destinazioni(stato: Dictionary, p: int, partenza: int, opz: Dictiona
 			nodi_perc.push_front(x["n"])
 			x = x["prec"]
 		out[k] = {"carb": int(migliori[k]["costo"][0]), "carb_esatto": st["carb"], "pericoli": st["per"], "accensioni": st["acc"],
-			"bonus": st["bonus"], "percorso": nodi_perc, "via": st["via"], "atterrato": st.get("atterrato", false)}
+			"bonus": st["bonus"], "percorso": nodi_perc, "via": st["via"] if st["via"] != "" or not st["decollo"] in ["assistito", "razzoplano"] else ("decollo assistito" if st["decollo"] == "assistito" else "decollo con razzoplano"),
+			"decollo": st["decollo"], "atterrato": st.get("atterrato", false)}
 	return out
 
 ## paga n accensioni (o un pivot): prima le piroette gratuite (solo pivot), poi i bonus (non per gli atterraggi), poi accensioni vere

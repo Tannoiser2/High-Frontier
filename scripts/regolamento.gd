@@ -116,7 +116,8 @@ Tocca un punto della mappa per vederne nome, zona e dati del sito; con il dito o
 
 Alternative:
 – [b]aerofrenata[/b]: alcuni siti atmosferici si raggiungono con una linea di aerofrenata (tiro di pericolo) senza bisogno di spinta;
-– [b]assistenza della fabbrica[/b] (factory-assist): se sul sito c'è una tua fabbrica puoi atterrare o decollare con qualsiasi spinta, facendo un tiro di pericolo (non se hai il Powersat o una colonia). Usare la fabbrica di un avversario è un reato (dirottamento).
+– [b]assistenza della fabbrica[/b] (factory-assist): se sul sito c'è una tua fabbrica puoi atterrare o decollare con qualsiasi spinta, facendo un tiro di pericolo (non se hai il Powersat o una colonia). Usare la fabbrica di un avversario è un reato (dirottamento). L'assistenza della fabbrica [b]non[/b] permette di attraversare le caselle lander;
+– [b]razzoplano ad acetilene[/b]: unica eccezione, dai siti [b]con atmosfera[/b] (Marte, Venere, Titano) dove hai una fabbrica puoi decollare attraverso le caselle lander anche con poca spinta. Costa, in serbatoi d'acqua fermi sul sito (in un tuo avamposto, messi lì con il rifornimento), [b]il doppio della massa bagnata[/b] del razzo; questi serbatoi non pesano sul razzo. Le caselle lander si pagano comunque con accensioni e carburante, e la spinta netta deve bastare per attraversarle tutte nello stesso turno. Si fa il tiro di pericolo come per ogni decollo assistito.
 
 Le caselle lander davanti ai siti grandi si pagano con le accensioni come le altre caselle di accensione.
 

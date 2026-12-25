@@ -11,7 +11,7 @@ func _init() -> void:
 		var gioc := []
 		for i in ng:
 			gioc.append({"nome": "IA %d" % (i + 1), "ia": true})
-		var st := Regole.nuova_partita({"giocatori": gioc, "seme": 1000 + partita, "cicli": cicli})
+		var st := Regole.nuova_partita({"giocatori": gioc, "seme": 1000 + partita + (int(OS.get_environment("S0")) if OS.get_environment("S0") != "" else 0), "cicli": cicli})
 		var r := Regole.new(st)
 		var passi := 0
 		var rifiuti := 0
@@ -44,5 +44,6 @@ func _init() -> void:
 		for x in cl:
 			var pt := r.punteggio(x[0])
 			print("  %s: %d PV (claim %d, fabbriche %d, colonie %d, glorie %d, aqua %d)" % [st["giocatori"][x[0]]["nome"], pt["totale"], pt["claim"], pt["fabbriche"], pt["colonie"], pt["glorie"], pt["aqua"]])
-	print("Tempo: %d ms" % (Time.get_ticks_msec() - t0))
+	print("Tempo: %d ms; simulazioni %d in %d ms" % [Time.get_ticks_msec() - t0, IA.conta_sim, IA.tempo_sim / 1000])
+	for k in IA.prof_sim: print("  PROF ", k, " n=", IA.prof_sim[k][0], " ms=", IA.prof_sim[k][1] / 1000)
 	quit()
